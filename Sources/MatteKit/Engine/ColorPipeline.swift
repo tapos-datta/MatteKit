@@ -125,32 +125,48 @@ final class ColorPipeline: @unchecked Sendable {
         return cropped.matchedToWorkingSpace(from: Self.maskColorSpace) ?? cropped
     }
 
+    /// Rows that `makeCGImage` renders at a time. Core Image keeps render buffers of the bounds it is asked
+    /// for, so one full-size float render of a 24 MP image holds more than 500 MB after it returns. A band of
+    /// 256 rows of a 6000-pixel-wide image needs about 24 MB.
+    static let exportBandRows = 256
+
     func makeCGImage(from image: CIImage, colorSpace: CGColorSpace, alphaFormat: AlphaFormat) throws -> CGImage {
         let extent = image.extent.integral
         let width = Int(extent.width)
         let height = Int(extent.height)
         guard width > 0, height > 0 else { throw MatteError.outputCreationFailed }
 
+        let byteRowBytes = width * 4
+        // The data provider takes this buffer without a copy and frees it with the image.
+        guard let bytePixels = malloc(byteRowBytes * height) else { throw MatteError.outputCreationFailed }
+
         // Render in float so that unpremultiplying low-alpha edge pixels does not amplify 8-bit rounding.
         let floatRowBytes = width * 4 * MemoryLayout<Float>.size
-        var floatPixels = [Float](repeating: 0, count: width * height * 4)
-        floatPixels.withUnsafeMutableBytes { buffer in
-            context.render(
-                image,
-                toBitmap: buffer.baseAddress!,
-                rowBytes: floatRowBytes,
-                bounds: extent,
-                format: .RGBAf,
-                colorSpace: colorSpace
+        let bandRows = min(Self.exportBandRows, height)
+        var floatPixels = [Float](repeating: 0, count: width * bandRows * 4)
+        var conversionError = vImage_Error(kvImageNoError)
+        var firstRow = 0
+        while firstRow < height, conversionError == kvImageNoError {
+            let rows = min(bandRows, height - firstRow)
+            // The bitmap starts with the top row, and Core Image counts rows up from the bottom.
+            let bandBounds = CGRect(
+                x: extent.minX,
+                y: extent.maxY - CGFloat(firstRow + rows),
+                width: CGFloat(width),
+                height: CGFloat(rows)
             )
-        }
-
-        var bytePixels = [UInt8](repeating: 0, count: width * height * 4)
-        let conversionError: vImage_Error = floatPixels.withUnsafeMutableBytes { floatBuffer in
-            bytePixels.withUnsafeMutableBytes { byteBuffer in
+            conversionError = floatPixels.withUnsafeMutableBytes { floatBuffer in
+                context.render(
+                    image,
+                    toBitmap: floatBuffer.baseAddress!,
+                    rowBytes: floatRowBytes,
+                    bounds: bandBounds,
+                    format: .RGBAf,
+                    colorSpace: colorSpace
+                )
                 var source = vImage_Buffer(
                     data: floatBuffer.baseAddress,
-                    height: vImagePixelCount(height),
+                    height: vImagePixelCount(rows),
                     width: vImagePixelCount(width),
                     rowBytes: floatRowBytes
                 )
@@ -161,30 +177,42 @@ final class ColorPipeline: @unchecked Sendable {
                 // Treat the interleaved RGBA rows as one plane that is four times wider.
                 var planarSource = vImage_Buffer(
                     data: floatBuffer.baseAddress,
-                    height: vImagePixelCount(height),
+                    height: vImagePixelCount(rows),
                     width: vImagePixelCount(width * 4),
                     rowBytes: floatRowBytes
                 )
                 var planarDestination = vImage_Buffer(
-                    data: byteBuffer.baseAddress,
-                    height: vImagePixelCount(height),
+                    data: bytePixels + firstRow * byteRowBytes,
+                    height: vImagePixelCount(rows),
                     width: vImagePixelCount(width * 4),
-                    rowBytes: width * 4
+                    rowBytes: byteRowBytes
                 )
                 return vImageConvert_PlanarFtoPlanar8(&planarSource, &planarDestination, 1.0, 0.0, vImage_Flags(kvImageNoFlags))
             }
+            firstRow += rows
         }
-        guard conversionError == kvImageNoError else { throw MatteError.outputCreationFailed }
+        guard
+            conversionError == kvImageNoError,
+            let provider = CGDataProvider(
+                dataInfo: nil,
+                data: bytePixels,
+                size: byteRowBytes * height,
+                releaseData: { _, data, _ in free(UnsafeMutableRawPointer(mutating: data)) }
+            )
+        else {
+            free(bytePixels)
+            throw MatteError.outputCreationFailed
+        }
 
         let alphaInfo: CGImageAlphaInfo = alphaFormat == .straight ? .last : .premultipliedLast
+        // Once the provider exists it owns the buffer, so a failure here must not free it again.
         guard
-            let provider = CGDataProvider(data: Data(bytePixels) as CFData),
             let cgImage = CGImage(
                 width: width,
                 height: height,
                 bitsPerComponent: 8,
                 bitsPerPixel: 32,
-                bytesPerRow: width * 4,
+                bytesPerRow: byteRowBytes,
                 space: colorSpace,
                 bitmapInfo: CGBitmapInfo(rawValue: alphaInfo.rawValue),
                 provider: provider,
