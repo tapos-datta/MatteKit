@@ -246,5 +246,23 @@ kernel void blendMasks(texture2d<float, access::read> lower [[texture(0)]],
     float value = mix(lower.read(position).r, upper.read(position).r, fraction);
     output.write(float4(value, 0.0f, 0.0f, 1.0f), position);
 }
+
+// MARK: - Video
+
+// Mixes the new mask with the previous frame's mask. Small differences are edge flicker and are smoothed;
+// from 0.1 to 0.3 the smoothing fades out, so real motion passes through without a ghost.
+kernel void temporalSmooth(texture2d<float, access::read> previous [[texture(0)]],
+                           texture2d<float, access::read> current [[texture(1)]],
+                           texture2d<float, access::write> output [[texture(2)]],
+                           constant float &smoothing [[buffer(0)]],
+                           uint2 position [[thread_position_in_grid]]) {
+    if (position.x >= output.get_width() || position.y >= output.get_height()) {
+        return;
+    }
+    float before = previous.read(position).r;
+    float now = current.read(position).r;
+    float keep = smoothing * (1.0f - smoothstep(0.1f, 0.3f, abs(now - before)));
+    output.write(float4(mix(now, before, keep), 0.0f, 0.0f, 1.0f), position);
+}
 """#
 }

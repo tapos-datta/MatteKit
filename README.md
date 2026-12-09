@@ -51,6 +51,26 @@ struct MyModelMaskProvider: MaskProvider {
 let result = try await processor.cutout(image: photo, provider: MyModelMaskProvider())
 ```
 
+### Video
+
+`VideoMatteSession` runs the same pipeline on a stream of frames. Create one per stream and call it from one
+serial queue, such as the capture queue. After the first frame of a size it allocates no new textures or
+pixel buffers.
+
+```swift
+let session = try VideoMatteSession(configuration: .video)   // large pass at 0.5, premultiplied, smoothing 0.6
+
+func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+    guard let frame = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }   // 32BGRA
+    let cutout = try? session.process(image: frame, mask: personMask)             // 32BGRA, from a pool
+}
+```
+
+The mask can be `OneComponent8`, `OneComponent16Half`, `OneComponent32Float` (for example a Vision person
+mask) or `32BGRA` (red channel), at any size. Temporal smoothing mixes each mask with the previous one where
+they differ by less than 0.1, fades out up to 0.3, and lets larger changes through at once, so moving edges
+leave no ghost. Call `reset()` after a cut or a camera switch.
+
 ### Configuration
 
 | Property | Default | Meaning |
@@ -62,7 +82,8 @@ let result = try await processor.cutout(image: photo, provider: MyModelMaskProvi
 | `edge` | `.none` | `EdgeAdjustment(shift:feather:inwardFeather:)` in pixels; leave it off for precise soft masks |
 | `colorMaskExponent` | `1.0` | Mask exponent for color estimation only, 1 to 4. The output alpha stays the mask. |
 | `outputsForeground` | `false` | Fill `result.foreground` with the decontaminated colors |
-| `alphaFormat` | `.straight` | Alpha of `cgImage()`; PNG output is always straight |
+| `alphaFormat` | `.straight` | Alpha of `cgImage()` and of video frames; PNG output is always straight |
+| `temporalSmoothing` | `0.0` | Share of the previous frame's mask that a video frame keeps, 0 to 0.95 (`.video`: 0.6) |
 
 ## Method
 
@@ -230,16 +251,21 @@ uses the package from this folder, so it always builds the working copy.
 - The benchmark runs 3 warm-up and 20 measured runs for exponent 1 and 2 at large-pass scale 1.0, 0.5 and
   0.25, with an optional maximum image side. "Copy results" copies a text table.
 - Save the PNG cutout to Photos, or share it.
+- The Live tab refines the camera image with a Vision person mask (balanced quality) and
+  `VideoMatteSession`, in the same split view. It shows the median and p95 time of the mask and of the
+  refine over the last 60 frames. Switch between the back and front cameras; the settings include
+  the temporal smoothing.
 
 Open `Examples/MatteDemo/MatteDemo.xcodeproj`, then set your team and a bundle identifier of your own
-before you run it on a device. Vision does not run in the Simulator; use your own mask there.
+before you run it on a device. Vision does not run in the Simulator; use your own mask there. The Live tab
+needs a camera, so it runs on a device only.
 The app bundles no sample photos.
 
 ## Status
 
-Version 0.3 (in progress): demo app for photos. Version 0.2: photo refinement with your mask or a Vision
-mask, guided-filter mask refinement, edge controls, color mask exponent, inward feather, and settings per
-mask source. Planned: real-time video with temporal smoothing.
+Version 0.3 (in progress): demo app for photos, `VideoMatteSession` with temporal smoothing, and a live
+camera view. Version 0.2: photo refinement with your mask or a Vision mask, guided-filter mask refinement,
+edge controls, color mask exponent, inward feather, and settings per mask source.
 
 ## License
 

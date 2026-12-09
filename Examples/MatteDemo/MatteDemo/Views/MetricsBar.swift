@@ -1,15 +1,36 @@
 import SwiftUI
 
-/// Image size, mask time, refine plus export time, and peak memory of the last run.
+/// One labelled value of a metrics bar; `nil` shows a dash.
+struct MetricsItem: Identifiable {
+    let title: String
+    let value: String?
+
+    var id: String { title }
+}
+
+/// A row of measured values under the image, for the photo and for the live camera.
 struct MetricsBar: View {
-    let metrics: DemoMetrics?
+    let items: [MetricsItem]
+
+    /// Image size, mask time, refine plus export time, and peak memory of the last photo run.
+    init(metrics: DemoMetrics?) {
+        items = [
+            MetricsItem(title: "Size", value: metrics.map { "\(Int($0.imageSize.width))×\(Int($0.imageSize.height))" }),
+            MetricsItem(title: "Mask", value: metrics.map { $0.maskTime.map(Self.format) ?? "cached" }),
+            MetricsItem(title: "Refine", value: metrics.map { Self.format($0.refineTime) }),
+            MetricsItem(title: "Peak", value: metrics.map { "\(Int($0.peakMemory.megabytes.rounded())) MB" }),
+        ]
+    }
+
+    init(items: [MetricsItem]) {
+        self.items = items
+    }
 
     var body: some View {
         HStack(spacing: 0) {
-            item("Size", value: metrics.map { "\(Int($0.imageSize.width))×\(Int($0.imageSize.height))" })
-            item("Mask", value: metrics.map { $0.maskTime.map(Self.format) ?? "cached" })
-            item("Refine", value: metrics.map { Self.format($0.refineTime) })
-            item("Peak", value: metrics.map { "\(Int($0.peakMemory.megabytes.rounded())) MB" })
+            ForEach(items) { item in
+                self.item(item.title, value: item.value)
+            }
         }
         .padding(.vertical, 6)
         .background(.bar)

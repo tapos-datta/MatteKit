@@ -10,6 +10,22 @@ struct DemoSettingsTests {
         }
     }
 
+    /// The live camera starts from the Vision person values plus the video values, and keeps them unchanged.
+    @MainActor @Test func liveDefaultsCombineVisionAndVideoValues() {
+        let configuration = LiveCameraModel.defaultConfiguration
+        #expect(configuration.colorMaskExponent == 2.0)
+        #expect(configuration.largePassScale == MatteConfiguration.video.largePassScale)
+        #expect(configuration.alphaFormat == .premultiplied)
+        #expect(configuration.temporalSmoothing == MatteConfiguration.video.temporalSmoothing)
+        #expect(DemoSettings(configuration: configuration).configuration == configuration)
+    }
+
+    @Test func temporalSmoothingReachesTheConfiguration() {
+        var settings = DemoSettings(configuration: .video)
+        settings.temporalSmoothing = 0.3
+        #expect(settings.configuration.temporalSmoothing == 0.3)
+    }
+
     @Test func visionForegroundUsesExponentTwoAndAutomaticInwardFeather() {
         let settings = DemoSettings(configuration: MaskSource.visionForeground.recommendedConfiguration)
         #expect(settings.colorExponent == 2.0)

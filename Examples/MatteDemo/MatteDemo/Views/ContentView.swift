@@ -23,7 +23,7 @@ struct ContentView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { toolbarContent }
             .sheet(isPresented: $isSettingsPresented) {
-                SettingsSheet(model: model)
+                SettingsSheet(settings: $model.settings, onReset: model.resetSettings)
             }
             .sheet(isPresented: $isBenchmarkPresented, onDismiss: model.benchmarkDidEnd) {
                 BenchmarkSheet(model: model)

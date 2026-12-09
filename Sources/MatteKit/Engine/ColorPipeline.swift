@@ -226,6 +226,26 @@ final class ColorPipeline: @unchecked Sendable {
         return cgImage
     }
 
+    /// Writes `image` into a 32BGRA pixel buffer and waits until the GPU is done.
+    ///
+    /// The context renders on the engine's command queue, so the render starts after every command buffer
+    /// that was committed before it.
+    func render(
+        _ image: CIImage,
+        to pixelBuffer: CVPixelBuffer,
+        colorSpace: CGColorSpace,
+        alphaFormat: AlphaFormat
+    ) throws {
+        let destination = CIRenderDestination(pixelBuffer: pixelBuffer)
+        destination.colorSpace = colorSpace
+        destination.alphaMode = alphaFormat == .straight ? .unpremultiplied : .premultiplied
+        do {
+            try context.startTask(toRender: image, to: destination).waitUntilCompleted()
+        } catch {
+            throw MatteError.commandBufferFailed(error.localizedDescription)
+        }
+    }
+
     func makePNGData(from cgImage: CGImage) throws -> Data {
         let data = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else {

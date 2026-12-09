@@ -92,8 +92,16 @@ public struct MatteConfiguration: Sendable, Equatable {
     /// When true, `MatteResult.foreground` holds the decontaminated colors. Costs one extra full-size texture.
     public var outputsForeground: Bool
 
-    /// Alpha representation of `MatteResult.cgImage()`. PNG data is always straight, as the format requires.
+    /// Alpha representation of `MatteResult.cgImage()` and of the pixel buffers of `VideoMatteSession`. PNG
+    /// data is always straight, as the format requires.
     public var alphaFormat: AlphaFormat
+
+    /// How much of the previous frame's mask a video frame keeps, from 0 (off) to 0.95.
+    ///
+    /// Segmentation masks flicker at the edge from frame to frame. Smoothing mixes each mask with the previous
+    /// one where the two are close, and lets a large change through at once, so moving edges do not leave a
+    /// ghost. Only `VideoMatteSession` uses it; `MatteProcessor` has no previous frame.
+    public var temporalSmoothing: Float
 
     public init(
         largeBlurSize: BlurSize = .automatic,
@@ -103,7 +111,8 @@ public struct MatteConfiguration: Sendable, Equatable {
         edge: EdgeAdjustment = .none,
         colorMaskExponent: Float = 1.0,
         outputsForeground: Bool = false,
-        alphaFormat: AlphaFormat = .straight
+        alphaFormat: AlphaFormat = .straight,
+        temporalSmoothing: Float = 0.0
     ) {
         self.largeBlurSize = largeBlurSize
         self.smallBlurSize = smallBlurSize
@@ -113,10 +122,15 @@ public struct MatteConfiguration: Sendable, Equatable {
         self.colorMaskExponent = colorMaskExponent
         self.outputsForeground = outputsForeground
         self.alphaFormat = alphaFormat
+        self.temporalSmoothing = temporalSmoothing
     }
 
     /// Full quality for still images and stickers.
     public static let photo = MatteConfiguration()
+
+    /// Live video: the large pass at half resolution, premultiplied alpha for compositing, and temporal
+    /// smoothing against edge flicker.
+    public static let video = MatteConfiguration(largePassScale: 0.5, alphaFormat: .premultiplied, temporalSmoothing: 0.6)
 }
 
 extension MatteConfiguration {
@@ -193,6 +207,14 @@ extension MatteConfiguration {
             guard width.isFinite else { return 0.0 }
             return min(max(width, 0.0), Self.maximumInwardFeather)
         }
+    }
+
+    /// Above 0.95 a still edge would take many seconds to follow a real change below the pass-through threshold.
+    static let temporalSmoothingRange: ClosedRange<Float> = 0.0...0.95
+
+    var resolvedTemporalSmoothing: Float {
+        guard temporalSmoothing.isFinite else { return 0.0 }
+        return min(max(temporalSmoothing, Self.temporalSmoothingRange.lowerBound), Self.temporalSmoothingRange.upperBound)
     }
 
     var resolvedEdgeFeather: Float {

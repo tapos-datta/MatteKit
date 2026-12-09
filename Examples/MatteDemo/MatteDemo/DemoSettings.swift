@@ -47,6 +47,7 @@ struct DemoSettings: Equatable {
     static let guidedRadiusRange: ClosedRange<Float> = 2.0...64.0
     static let edgeShiftRange: ClosedRange<Float> = -16.0...16.0
     static let featherRange: ClosedRange<Float> = 0.0...32.0
+    static let temporalSmoothingRange: ClosedRange<Float> = 0.0...0.95
     static let defaultInwardFeatherPixels: Float = 8.0
     static let defaultGuidedRadius: Float = 16.0
     static let defaultGuidedEpsilon: Float = 0.0001
@@ -60,6 +61,8 @@ struct DemoSettings: Equatable {
     var edgeShift: Float
     var feather: Float
     var largePassScale: LargePassScale
+    /// Only the live camera uses it; a photo has no previous frame.
+    var temporalSmoothing: Float
 
     /// Values without a control, such as the blur sizes and the guided-filter epsilon, come from here.
     private let base: MatteConfiguration
@@ -98,6 +101,7 @@ struct DemoSettings: Equatable {
         edgeShift = configuration.edge.shift
         feather = configuration.edge.feather
         largePassScale = .nearest(to: configuration.largePassScale)
+        temporalSmoothing = configuration.temporalSmoothing
     }
 
     var configuration: MatteConfiguration {
@@ -114,6 +118,7 @@ struct DemoSettings: Equatable {
             ? .guidedFilter(radius: usesAutomaticGuidedRadius ? nil : Int(guidedRadius.rounded()), epsilon: guidedEpsilon)
             : nil
         configuration.largePassScale = largePassScale.rawValue
+        configuration.temporalSmoothing = temporalSmoothing
         return configuration
     }
 
