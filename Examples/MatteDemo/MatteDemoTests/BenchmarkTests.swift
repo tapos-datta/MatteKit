@@ -32,14 +32,26 @@ struct BenchmarkTests {
         #expect(cases.contains { $0.configuration.colorMaskExponent == 2.0 && $0.configuration.largePassScale == 0.25 })
     }
 
-    @Test func maximumSideScalesLongSideToWholePixels() {
+    @Test func maximumSideScalesLongSideToWholePixels() throws {
         let image = CIImage(color: .red).cropped(to: CGRect(x: 0, y: 0, width: 4032, height: 3024))
-        let scaled = BenchmarkMaximumSide.side2048.scaled(image)
-        #expect(scaled.extent.origin == .zero)
-        #expect(scaled.extent.width == 2048)
-        #expect(scaled.extent.height == scaled.extent.height.rounded())
-        #expect(BenchmarkMaximumSide.full.scaled(image).extent == image.extent)
-        #expect(BenchmarkMaximumSide.side4096.scaled(image).extent == image.extent)
+        let mask = CIImage(color: .white).cropped(to: image.extent)
+        let scaled = try BenchmarkMaximumSide.side2048.prepared(image: image, mask: mask)
+        #expect(scaled.image.extent == CGRect(x: 0, y: 0, width: 2048, height: 1536))
+        #expect(scaled.mask.extent == scaled.image.extent)
+        #expect(try BenchmarkMaximumSide.full.prepared(image: image, mask: mask).image.extent == image.extent)
+        #expect(try BenchmarkMaximumSide.side4096.prepared(image: image, mask: mask).image.extent == image.extent)
+    }
+
+    /// A Vision mask is smaller than the photo and can have another aspect ratio. The scaled mask must still
+    /// match the scaled photo, and both must be rendered, so that no timed run scales the full-size images.
+    @Test func preparedMaskMatchesScaledPhotoAndIsRendered() throws {
+        let image = CIImage(color: .red).cropped(to: CGRect(x: 0, y: 0, width: 3000, height: 4000))
+        let mask = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 768, height: 1024))
+        let prepared = try BenchmarkMaximumSide.side2048.prepared(image: image, mask: mask)
+        #expect(prepared.image.extent == CGRect(x: 0, y: 0, width: 1536, height: 2048))
+        #expect(prepared.mask.extent == prepared.image.extent)
+        #expect(prepared.image.cgImage != nil)
+        #expect(prepared.mask.cgImage != nil)
     }
 
     @Test func reportHasOneLinePerRow() {

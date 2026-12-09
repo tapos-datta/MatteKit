@@ -42,7 +42,10 @@ final class BenchmarkRunner {
 
         do {
             let input = try await model.benchmarkInput()
-            let image = maximumSide.scaled(input.image)
+            let maximumSide = maximumSide
+            let (image, mask) = try await Task.detached(priority: .userInitiated) {
+                try maximumSide.prepared(image: input.image, mask: input.mask)
+            }.value
             let cases = Benchmark.cases(from: input.configuration)
             imageSize = image.extent.size
             totalCases = cases.count
@@ -50,7 +53,7 @@ final class BenchmarkRunner {
                 let row = try await Benchmark.run(
                     benchmarkCase,
                     image: image,
-                    mask: input.mask,
+                    mask: mask,
                     processor: input.processor,
                     isFirstCase: caseIndex == 0
                 )
