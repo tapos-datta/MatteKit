@@ -31,19 +31,56 @@ enum BenchmarkMaximumSide: Int, CaseIterable, Identifiable {
         self == .full ? "Full" : "\(rawValue)"
     }
 
-    func scaled(_ image: CIImage) -> CIImage {
+    /// No color management: the photo and the mask keep their stored values, as MatteKit expects of a mask.
+    private static let renderContext = CIContext(options: [.workingColorSpace: NSNull()])
+
+    /// The whole-pixel size of `image` with its long side limited, or `nil` when it needs no scaling.
+    func scaledSize(of image: CIImage) -> CGSize? {
         let longSide = max(image.extent.width, image.extent.height)
-        guard self != .full, longSide > CGFloat(rawValue) else { return image }
+        guard self != .full, longSide > CGFloat(rawValue) else { return nil }
         let scale = CGFloat(rawValue) / longSide
+        return CGSize(
+            width: (image.extent.width * scale).rounded(.down),
+            height: (image.extent.height * scale).rounded(.down)
+        )
+    }
+
+    /// The photo and its mask at this size, rendered once.
+    ///
+    /// A scaled `CIImage` is only a recipe: without the render, every timed run would scale the full photo and
+    /// the full mask again, and the times would not be those of a photo of this size.
+    func prepared(image: CIImage, mask: CIImage) throws -> (image: CIImage, mask: CIImage) {
+        guard let size = scaledSize(of: image) else { return (image, mask) }
+        let photoColorSpace = image.colorSpace.flatMap { $0.model == .rgb ? $0 : nil }
+            ?? CGColorSpace(name: CGColorSpace.sRGB)!
+        // Masks are data; sRGB is the tag that MatteKit reads as stored values.
+        let maskColorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+        return (
+            try Self.render(Self.lanczos(image, to: size), colorSpace: photoColorSpace),
+            try Self.render(Self.lanczos(mask, to: size), colorSpace: maskColorSpace)
+        )
+    }
+
+    /// Scales `image` to exactly `size`, also when its aspect ratio differs, such as a mask from Vision.
+    private static func lanczos(_ image: CIImage, to size: CGSize) -> CIImage {
+        let scale = size.height / image.extent.height
+        let aspectRatio = (size.width / image.extent.width) / scale
         let scaled = image.applyingFilter("CILanczosScaleTransform", parameters: [
             kCIInputScaleKey: scale,
-            kCIInputAspectRatioKey: 1.0,
+            kCIInputAspectRatioKey: aspectRatio,
         ])
         // Lanczos output can start at a fractional origin and spill one pixel; MatteKit needs whole pixels.
         let extent = scaled.extent
         return scaled
             .transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
-            .cropped(to: CGRect(x: 0, y: 0, width: extent.width.rounded(.down), height: extent.height.rounded(.down)))
+            .cropped(to: CGRect(origin: .zero, size: size))
+    }
+
+    private static func render(_ image: CIImage, colorSpace: CGColorSpace) throws -> CIImage {
+        guard let cgImage = renderContext.createCGImage(image, from: image.extent, format: .RGBA8, colorSpace: colorSpace) else {
+            throw DemoError(message: "The benchmark could not scale the photo.")
+        }
+        return CIImage(cgImage: cgImage)
     }
 }
 
