@@ -12,6 +12,11 @@ final class TexturePool {
     private var availableTextures: [Key: [any MTLTexture]] = [:]
     private(set) var allocationCount = 0
 
+    /// Bytes held by textures that wait in the pool.
+    var availableBytes: Int {
+        availableTextures.values.joined().reduce(0) { $0 + $1.allocatedSize }
+    }
+
     init(device: any MTLDevice) {
         self.device = device
     }
@@ -37,11 +42,20 @@ final class TexturePool {
         return texture
     }
 
+    /// Returns the textures of one refinement and releases pooled textures of every other size and format.
+    ///
+    /// A pool that kept every size would hold the textures of each image size and large-pass scale ever used,
+    /// which for a 24 MP photo adds hundreds of megabytes per extra size. Refinements of one size, such as
+    /// video frames, still allocate nothing new. Concurrent refinements of different sizes only lose reuse:
+    /// textures that are checked out are never touched here.
     func checkIn(_ textures: [any MTLTexture]) {
+        var returnedKeys = Set<Key>()
         for texture in textures {
             let key = Key(width: texture.width, height: texture.height, pixelFormat: texture.pixelFormat.rawValue)
             availableTextures[key, default: []].append(texture)
+            returnedKeys.insert(key)
         }
+        availableTextures = availableTextures.filter { returnedKeys.contains($0.key) }
     }
 
     func purge() {

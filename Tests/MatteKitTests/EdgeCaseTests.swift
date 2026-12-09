@@ -155,6 +155,57 @@ struct EdgeCaseTests {
         #expect(await processor.textureAllocationCount == countAfterFirst)
     }
 
+    @Test func releasesPooledTexturesOfOtherSizes() async throws {
+        let scene = SceneFactory.subjectWithStrands(width: 96, height: 64, background: .greenScreen)
+        let image = SceneFactory.makeImage(scene.composite, width: 96, height: 64)
+        let mask = SceneFactory.makeMask(scene.alpha, width: 96, height: 64)
+        let processor = try MatteProcessor()
+        var halfScale = MatteConfiguration.photo
+        halfScale.largePassScale = 0.5
+
+        _ = try await processor.refine(image: image, mask: mask)
+        let fullScaleBytes = await processor.pooledTextureBytes
+        _ = try await processor.refine(image: image, mask: mask, configuration: halfScale)
+        _ = try await processor.refine(image: image, mask: mask)
+        // The half-scale textures are gone; only one refinement's textures wait in the pool.
+        #expect(await processor.pooledTextureBytes == fullScaleBytes)
+    }
+
+    /// The export renders in bands of rows. An image taller than one band must match one render of the
+    /// whole image, row for row.
+    @Test func bandedExportMatchesSingleRender() async throws {
+        let width = 48
+        let height = ColorPipeline.exportBandRows * 2 + 88
+        let scene = SceneFactory.subjectWithStrands(width: width, height: height, background: .greenScreen)
+        var configuration = MatteConfiguration.photo
+        configuration.alphaFormat = .premultiplied
+        let result = try await MatteProcessor().refine(
+            image: SceneFactory.makeImage(scene.composite, width: width, height: height),
+            mask: SceneFactory.makeMask(scene.alpha, width: width, height: height),
+            configuration: configuration
+        )
+
+        let cgImage = try result.cgImage()
+        let exported = try #require(cgImage.dataProvider?.data as Data?)
+        #expect(cgImage.bytesPerRow == width * 4)
+
+        var reference = [Float](repeating: 0, count: width * height * 4)
+        reference.withUnsafeMutableBytes { buffer in
+            CIContext().render(
+                result.image,
+                toBitmap: buffer.baseAddress!,
+                rowBytes: width * 4 * MemoryLayout<Float>.size,
+                bounds: result.image.extent,
+                format: .RGBAf,
+                colorSpace: result.colorSpace
+            )
+        }
+        let expected = reference.map { UInt8((min(max($0, 0.0), 1.0) * 255.0).rounded()) }
+        let mismatchedBytes = zip(exported, expected).filter { abs(Int($0) - Int($1)) > 1 }.count
+        #expect(exported.count == expected.count)
+        #expect(mismatchedBytes == 0)
+    }
+
     @Test func pngDataIsValid() async throws {
         let scene = SceneFactory.subjectWithStrands(width: 32, height: 32, background: .greenScreen)
         let processor = try MatteProcessor()

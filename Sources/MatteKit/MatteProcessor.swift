@@ -90,4 +90,9 @@ public actor MatteProcessor {
     var textureAllocationCount: Int {
         engine.texturePool.allocationCount
     }
+
+    /// Bytes of the textures that wait in the pool. Tests use it to prove that other sizes are released.
+    var pooledTextureBytes: Int {
+        engine.texturePool.availableBytes
+    }
 }
