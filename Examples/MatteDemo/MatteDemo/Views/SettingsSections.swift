@@ -1,0 +1,141 @@
+import SwiftUI
+
+/// The MatteKit settings. A change reprocesses the photo after a short pause; Vision does not run again.
+struct SettingsSections: View {
+    @Binding var settings: DemoSettings
+    let onReset: () -> Void
+
+    var body: some View {
+        Section("Color") {
+            ValueSlider(
+                title: "Color exponent",
+                value: $settings.colorExponent,
+                range: DemoSettings.colorExponentRange,
+                step: 0.1,
+                format: { $0.formatted(.number.precision(.fractionLength(1))) }
+            )
+        }
+
+        Section("Edge") {
+            Picker("Inward feather", selection: $settings.inwardFeatherMode) {
+                ForEach(DemoSettings.InwardFeatherMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+            if settings.inwardFeatherMode == .custom {
+                ValueSlider(
+                    title: "Inward feather",
+                    value: $settings.inwardFeatherPixels,
+                    range: DemoSettings.inwardFeatherRange,
+                    step: 1.0,
+                    format: { "\(Int($0)) px" }
+                )
+            }
+            ValueSlider(
+                title: "Edge shift",
+                value: $settings.edgeShift,
+                range: DemoSettings.edgeShiftRange,
+                step: 0.5,
+                format: { "\($0.formatted(.number.precision(.fractionLength(1)))) px" }
+            )
+            ValueSlider(
+                title: "Feather",
+                value: $settings.feather,
+                range: DemoSettings.featherRange,
+                step: 0.5,
+                format: { "\($0.formatted(.number.precision(.fractionLength(1)))) px" }
+            )
+        }
+
+        Section {
+            Toggle("Guided filter", isOn: $settings.usesGuidedFilter)
+            if settings.usesGuidedFilter {
+                Toggle("Automatic radius", isOn: $settings.usesAutomaticGuidedRadius)
+                if !settings.usesAutomaticGuidedRadius {
+                    ValueSlider(
+                        title: "Radius",
+                        value: $settings.guidedRadius,
+                        range: DemoSettings.guidedRadiusRange,
+                        step: 1.0,
+                        format: { "\(Int($0)) px" }
+                    )
+                }
+            }
+        } header: {
+            Text("Mask refinement")
+        } footer: {
+            Text("For rough or low-resolution masks. It can harm a precise mask.")
+        }
+
+        Section {
+            Picker("Large-pass scale", selection: $settings.largePassScale) {
+                ForEach(DemoSettings.LargePassScale.allCases) { scale in
+                    Text(scale.title).tag(scale)
+                }
+            }
+            .pickerStyle(.segmented)
+        } header: {
+            Text("Speed")
+        } footer: {
+            Text("The large pass estimates smooth background colors, so a lower scale saves time with little loss.")
+        }
+
+        Section {
+            Button("Reset to recommended", action: onReset)
+        }
+    }
+}
+
+/// A slider with its title and current value on one line above it.
+struct ValueSlider: View {
+    let title: String
+    @Binding var value: Float
+    let range: ClosedRange<Float>
+    let step: Float
+    let format: (Float) -> String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(title)
+                Spacer()
+                Text(format(value))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+            Slider(value: $value, in: range, step: step)
+                .accessibilityLabel(title)
+        }
+    }
+}
+
+/// The settings on iPhone. The medium height keeps the image visible while the user changes a value.
+struct SettingsSheet: View {
+    @Bindable var model: DemoModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                SettingsSections(settings: $model.settings, onReset: model.resetSettings)
+            }
+            .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationBackgroundInteraction(.enabled(upThrough: .medium))
+    }
+}
+
+#Preview {
+    @Previewable @State var settings = DemoSettings(configuration: MaskSource.visionForeground.recommendedConfiguration)
+    Form {
+        SettingsSections(settings: $settings, onReset: {})
+    }
+}

@@ -215,10 +215,31 @@ pipeline blurs the colors of fine strands.
 A Vision foreground mask takes about 22 ms after a first call of about 170 ms. Creating a
 `MatteProcessor` compiles the shaders once (about 40 ms).
 
+## Demo app
+
+`Examples/MatteDemo` is an iOS app (iPhone and iPad, iOS 17+) that runs MatteKit on your own photos. It
+uses the package from this folder, so it always builds the working copy.
+
+- Pick a photo and a mask source: Vision subject, Vision person, or your own mask image from Photos or Files.
+- Compare the plain cutout (original pixels with the final mask as alpha) and the MatteKit cutout with a
+  split slider. Pinch to zoom up to 32× and drag to pan; double tap resets.
+- Change the background (checkerboard, white, black, dark green, magenta, custom) and show the final mask.
+- Change every setting; the photo is processed again after a short pause, without running Vision again.
+  Each mask source starts from its recommended configuration.
+- The metrics bar shows the image size, the mask time, the refine and export time, and the peak memory.
+- The benchmark runs 3 warm-up and 20 measured runs for exponent 1 and 2 at large-pass scale 1.0, 0.5 and
+  0.25, with an optional maximum image side. "Copy results" copies a text table.
+- Save the PNG cutout to Photos, or share it.
+
+Open `Examples/MatteDemo/MatteDemo.xcodeproj`, then set your team and a bundle identifier of your own
+before you run it on a device. Vision does not run in the Simulator; use your own mask there.
+The app bundles no sample photos.
+
 ## Status
 
-Version 0.2: photo refinement with your mask or a Vision mask, guided-filter mask refinement, edge
-controls, color mask exponent, inward feather, and settings per mask source. Planned: real-time video with temporal smoothing, and a demo app.
+Version 0.3 (in progress): demo app for photos. Version 0.2: photo refinement with your mask or a Vision
+mask, guided-filter mask refinement, edge controls, color mask exponent, inward feather, and settings per
+mask source. Planned: real-time video with temporal smoothing.
 
 ## License
 
