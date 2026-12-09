@@ -1,8 +1,18 @@
 import Metal
 import MetalPerformanceShaders
 
+/// Textures that carry a video mask from one frame to the next. The session owns them, not the pool.
+struct TemporalMask {
+    /// The previous frame's final mask, or `nil` for the first frame after a reset.
+    let previous: (any MTLTexture)?
+    /// Receives this frame's final mask, which becomes `previous` of the next frame.
+    let destination: any MTLTexture
+    let smoothing: Float
+}
+
 /// Encodes the optional mask stages that run before foreground estimation:
-/// guided filter, then edge shift, then feather, then inward feather. A stage that is off encodes nothing.
+/// guided filter, then edge shift, then feather, then inward feather, then temporal smoothing for video.
+/// A stage that is off encodes nothing.
 final class MaskPreparation {
     typealias Borrow = (_ width: Int, _ height: Int, _ format: MTLPixelFormat) throws -> any MTLTexture
 
@@ -12,6 +22,7 @@ final class MaskPreparation {
     private let reconstructPipeline: any MTLComputePipelineState
     private let blendPipeline: any MTLComputePipelineState
     private let minimumPipeline: any MTLComputePipelineState
+    private let temporalSmoothPipeline: any MTLComputePipelineState
 
     init(device: any MTLDevice, library: any MTLLibrary, filters: FilterCache) throws {
         self.filters = filters
@@ -20,13 +31,16 @@ final class MaskPreparation {
         reconstructPipeline = try ComputeDispatch.makePipeline(named: "guidedReconstruct", library: library, device: device)
         blendPipeline = try ComputeDispatch.makePipeline(named: "blendMasks", library: library, device: device)
         minimumPipeline = try ComputeDispatch.makePipeline(named: "minimumMasks", library: library, device: device)
+        temporalSmoothPipeline = try ComputeDispatch.makePipeline(named: "temporalSmooth", library: library, device: device)
     }
 
-    /// Returns the prepared mask: `mask` itself when every stage is off, otherwise a borrowed texture.
+    /// Returns the prepared mask: `mask` itself when every stage is off, `temporal.destination` for video,
+    /// otherwise a borrowed texture.
     func encode(
         image: any MTLTexture,
         mask: any MTLTexture,
         configuration: MatteConfiguration,
+        temporal: TemporalMask? = nil,
         commandBuffer: any MTLCommandBuffer,
         borrow: Borrow
     ) throws -> any MTLTexture {
@@ -51,6 +65,19 @@ final class MaskPreparation {
         let inwardWidth = configuration.resolvedInwardFeatherWidth(longSide: max(current.width, current.height))
         if inwardWidth > 0.0 {
             current = try encodeInwardFeather(mask: current, width: inwardWidth, commandBuffer: commandBuffer, borrow: borrow)
+        }
+
+        if let temporal {
+            // The first frame has no history: compared with itself, it passes through unchanged.
+            try ComputeDispatch.encode(
+                temporalSmoothPipeline,
+                textures: [temporal.previous ?? current, current, temporal.destination],
+                parameter: temporal.smoothing,
+                width: current.width,
+                height: current.height,
+                commandBuffer: commandBuffer
+            )
+            current = temporal.destination
         }
         return current
     }

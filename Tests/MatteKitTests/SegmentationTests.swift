@@ -22,8 +22,8 @@ struct SegmentationTests {
     }
 
     @Test func unsupportedPixelBufferFormat() {
-        let buffer = MaskFixtures.makePixelBuffer(width: 4, height: 4, format: kCVPixelFormatType_32BGRA) { _, _ in }
-        #expect(throws: MatteError.unsupportedPixelFormat(kCVPixelFormatType_32BGRA)) {
+        let buffer = MaskFixtures.makePixelBuffer(width: 4, height: 4, format: kCVPixelFormatType_64RGBAHalf) { _, _ in }
+        #expect(throws: MatteError.unsupportedPixelFormat(kCVPixelFormatType_64RGBAHalf)) {
             try MaskPixelBuffer.makeImage(buffer)
         }
     }

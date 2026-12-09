@@ -70,9 +70,15 @@ final class MatteEngine {
         )
     }
 
+    /// - Parameters:
+    ///   - output: Receives the cutout. `nil` makes a new texture, which a photo result keeps; a video session
+    ///     passes its own texture, so frames allocate nothing.
+    ///   - temporal: The previous frame's mask, for video. `nil` for photos.
     func encodeRefinement(
         input: PreparedInput,
         configuration: MatteConfiguration,
+        output providedOutput: (any MTLTexture)? = nil,
+        temporal: TemporalMask? = nil,
         commandBuffer: any MTLCommandBuffer
     ) throws -> RefinementJob {
         let width = input.width
@@ -93,6 +99,7 @@ final class MatteEngine {
                 image: imageTexture,
                 mask: uploadedMask,
                 configuration: configuration,
+                temporal: temporal,
                 commandBuffer: commandBuffer,
                 borrow: checkOut
             )
@@ -160,7 +167,7 @@ final class MatteEngine {
             smallBox.encode(commandBuffer: commandBuffer, sourceTexture: packedForeground, destinationTexture: fullBlurredForeground)
             smallBox.encode(commandBuffer: commandBuffer, sourceTexture: packedBackground, destinationTexture: fullBlurredBackground)
 
-            let output = try makeOutputTexture(width: width, height: height)
+            let output = try providedOutput ?? makeOutputTexture(width: width, height: height)
             var compositeTextures = [imageTexture, maskTexture, fullBlurredForeground, fullBlurredBackground, output]
             var foreground: (any MTLTexture)?
             if configuration.outputsForeground {
@@ -185,9 +192,11 @@ final class MatteEngine {
 
     // MARK: - Helpers
 
-    private func makeOutputTexture(width: Int, height: Int) throws -> any MTLTexture {
+    /// A texture outside the pool, for a result that outlives the refinement or for state that a video
+    /// session keeps between frames.
+    func makeOutputTexture(width: Int, height: Int, pixelFormat: MTLPixelFormat = .rgba16Float) throws -> any MTLTexture {
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .rgba16Float,
+            pixelFormat: pixelFormat,
             width: width,
             height: height,
             mipmapped: false

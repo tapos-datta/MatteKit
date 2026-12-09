@@ -1,11 +1,25 @@
 import SwiftUI
 
-/// The MatteKit settings. A change reprocesses the photo after a short pause; Vision does not run again.
+/// The MatteKit settings. A photo is processed again after a short pause, without running Vision again; the live
+/// camera uses a change from the next frame.
 struct SettingsSections: View {
     @Binding var settings: DemoSettings
+    var showsVideoControls = false
     let onReset: () -> Void
 
     var body: some View {
+        if showsVideoControls {
+            Section("Video") {
+                ValueSlider(
+                    title: "Smoothing",
+                    value: $settings.temporalSmoothing,
+                    range: DemoSettings.temporalSmoothingRange,
+                    step: 0.05,
+                    format: { $0.formatted(.number.precision(.fractionLength(2))) }
+                )
+            }
+        }
+
         Section("Color") {
             ValueSlider(
                 title: "Color exponent",
@@ -112,13 +126,15 @@ struct ValueSlider: View {
 
 /// The settings on iPhone. The medium height keeps the image visible while the user changes a value.
 struct SettingsSheet: View {
-    @Bindable var model: DemoModel
+    @Binding var settings: DemoSettings
+    var showsVideoControls = false
+    let onReset: () -> Void
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
             Form {
-                SettingsSections(settings: $model.settings, onReset: model.resetSettings)
+                SettingsSections(settings: $settings, showsVideoControls: showsVideoControls, onReset: onReset)
             }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)

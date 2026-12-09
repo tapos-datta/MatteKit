@@ -286,9 +286,10 @@ final class DemoModel {
         return (plain, mask)
     }
 
-    private static let metalUnavailableMessage = "Metal is not available on this device."
+    private nonisolated static let metalUnavailableMessage = "Metal is not available on this device."
 
-    static func describe(_ error: any Error) -> String {
+    /// Also used on the camera queue, so it reads no state.
+    nonisolated static func describe(_ error: any Error) -> String {
         switch error {
         case let error as MatteError:
             switch error {

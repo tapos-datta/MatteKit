@@ -5,6 +5,10 @@
 - `Examples/MatteDemo`: iOS demo app for photos, with Vision or own masks, a split comparison with zoom,
   background choices, every setting, a metrics bar (times and peak memory), a benchmark sheet, and PNG
   export.
+- `VideoMatteSession`: the same pipeline for video frames (`CVPixelBuffer` in and out), with no new textures
+  or pixel buffers after the first frame. `MatteConfiguration.temporalSmoothing` and `.video`.
+- Masks from `32BGRA` pixel buffers are read by their red channel.
+- MatteDemo: Live tab with the camera, a Vision person mask, and frame times.
 - Lower memory for large photos: `cgImage()` and `pngData()` render in bands of 256 rows, and the texture
   pool keeps only the sizes of the last refine. A 24.5 MP refine peaks at 2.5 GB instead of 3.1 GB.
 
