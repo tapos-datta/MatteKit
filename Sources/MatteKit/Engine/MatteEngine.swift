@@ -1,0 +1,217 @@
+import CoreImage
+import Metal
+import MetalPerformanceShaders
+
+/// Textures of one encoded refinement.
+struct RefinementJob {
+    /// Linear Display P3, premultiplied, the size of the input image. Not pooled: the result keeps it.
+    let output: any MTLTexture
+    /// Decontaminated foreground with alpha 1, when the configuration asks for it. Not pooled.
+    let foreground: (any MTLTexture)?
+    /// Pool textures to return after the command buffer completes.
+    let borrowedTextures: [any MTLTexture]
+}
+
+/// Encodes two-pass Blur-Fusion foreground estimation (Forte and Pitié, "Approximate Fast Foreground Colour
+/// Estimation", ICIP 2021) on Metal.
+///
+/// One pass with box kernel `r` and current estimates `F` and `B`:
+///
+///     F̄  = blur(F·α) / blur(α)
+///     B̄  = blur(B·(1 − α)) / blur(1 − α)
+///     F' = clamp(F̄ + α·(I − α·F̄ − (1 − α)·B̄), 0, 1)
+///
+/// The first pass starts with `F = B = I` and a large kernel. The second pass uses its `F'` and `B̄` with a
+/// small kernel. Both passes use `α = mask^colorMaskExponent` for colors; the cutout keeps the mask as alpha.
+/// The box filters pad with zeros. Because every blurred color is divided by its blurred
+/// weight, the padding cancels, and border pixels average only the pixels inside the image.
+final class MatteEngine {
+    let device: any MTLDevice
+    let commandQueue: any MTLCommandQueue
+    let colorPipeline: ColorPipeline
+    let texturePool: TexturePool
+    let maximumTextureSide = 16_384
+
+    private let filters: FilterCache
+    private let maskPreparation: MaskPreparation
+    private let packInitialPipeline: any MTLComputePipelineState
+    private let fuseAndPackPipeline: any MTLComputePipelineState
+    private let fuseAndCompositePipeline: any MTLComputePipelineState
+    private let fuseAndCompositeWithForegroundPipeline: any MTLComputePipelineState
+
+    init(device requestedDevice: (any MTLDevice)?) throws {
+        guard let device = requestedDevice ?? MTLCreateSystemDefaultDevice() else {
+            throw MatteError.metalUnavailable
+        }
+        guard let commandQueue = device.makeCommandQueue() else {
+            throw MatteError.metalUnavailable
+        }
+        self.device = device
+        self.commandQueue = commandQueue
+        colorPipeline = ColorPipeline(commandQueue: commandQueue)
+        texturePool = TexturePool(device: device)
+        filters = FilterCache(device: device)
+
+        let library = try Self.makeShaderLibrary(device: device)
+        maskPreparation = try MaskPreparation(device: device, library: library, filters: filters)
+        packInitialPipeline = try ComputeDispatch.makePipeline(named: "packInitial", library: library, device: device)
+        fuseAndPackPipeline = try ComputeDispatch.makePipeline(named: "fuseAndPack", library: library, device: device)
+        fuseAndCompositePipeline = try ComputeDispatch.makePipeline(
+            named: "fuseAndComposite",
+            library: library,
+            device: device,
+            constants: Self.foregroundConstants(writesForeground: false)
+        )
+        fuseAndCompositeWithForegroundPipeline = try ComputeDispatch.makePipeline(
+            named: "fuseAndComposite",
+            library: library,
+            device: device,
+            constants: Self.foregroundConstants(writesForeground: true)
+        )
+    }
+
+    func encodeRefinement(
+        input: PreparedInput,
+        configuration: MatteConfiguration,
+        commandBuffer: any MTLCommandBuffer
+    ) throws -> RefinementJob {
+        let width = input.width
+        let height = input.height
+        var borrowed: [any MTLTexture] = []
+        func checkOut(_ textureWidth: Int, _ textureHeight: Int, _ format: MTLPixelFormat) throws -> any MTLTexture {
+            let texture = try texturePool.checkOut(width: textureWidth, height: textureHeight, pixelFormat: format)
+            borrowed.append(texture)
+            return texture
+        }
+
+        do {
+            let imageTexture = try checkOut(width, height, .rgba16Float)
+            let uploadedMask = try checkOut(width, height, .r16Float)
+            colorPipeline.encodeImage(input, into: imageTexture, commandBuffer: commandBuffer)
+            colorPipeline.encodeMask(input, into: uploadedMask, commandBuffer: commandBuffer)
+            let maskTexture = try maskPreparation.encode(
+                image: imageTexture,
+                mask: uploadedMask,
+                configuration: configuration,
+                commandBuffer: commandBuffer,
+                borrow: checkOut
+            )
+
+            let colorExponent = configuration.resolvedColorMaskExponent
+            let scale = configuration.resolvedLargePassScale
+            let largeWidth = max(1, Int((Float(width) * scale).rounded()))
+            let largeHeight = max(1, Int((Float(height) * scale).rounded()))
+            let isReduced = largeWidth != width || largeHeight != height
+
+            let fullLargeKernel = configuration.resolvedLargeKernelSize(shortSide: min(width, height))
+            let largeKernel = isReduced
+                ? MatteConfiguration.oddKernelSize(Int((Float(fullLargeKernel) * scale).rounded()), minimum: 3)
+                : fullLargeKernel
+
+            // Large pass, optionally at reduced resolution.
+            var largeImage = imageTexture
+            var largeMask = maskTexture
+            if isReduced {
+                largeImage = try checkOut(largeWidth, largeHeight, .rgba16Float)
+                largeMask = try checkOut(largeWidth, largeHeight, .r16Float)
+                filters.bilinearScale.encode(commandBuffer: commandBuffer, sourceTexture: imageTexture, destinationTexture: largeImage)
+                filters.bilinearScale.encode(commandBuffer: commandBuffer, sourceTexture: maskTexture, destinationTexture: largeMask)
+            }
+            let weightedForeground = try checkOut(largeWidth, largeHeight, .rgba16Float)
+            let weightedBackground = try checkOut(largeWidth, largeHeight, .rgba16Float)
+            try ComputeDispatch.encode(
+                packInitialPipeline,
+                textures: [largeImage, largeMask, weightedForeground, weightedBackground],
+                parameter: colorExponent,
+                width: largeWidth,
+                height: largeHeight,
+                commandBuffer: commandBuffer
+            )
+            let blurredForeground = try checkOut(largeWidth, largeHeight, .rgba16Float)
+            let blurredBackground = try checkOut(largeWidth, largeHeight, .rgba16Float)
+            let largeBox = filters.box(size: largeKernel)
+            largeBox.encode(commandBuffer: commandBuffer, sourceTexture: weightedForeground, destinationTexture: blurredForeground)
+            largeBox.encode(commandBuffer: commandBuffer, sourceTexture: weightedBackground, destinationTexture: blurredBackground)
+
+            var fullBlurredForeground = blurredForeground
+            var fullBlurredBackground = blurredBackground
+            if isReduced {
+                fullBlurredForeground = try checkOut(width, height, .rgba16Float)
+                fullBlurredBackground = try checkOut(width, height, .rgba16Float)
+                filters.bilinearScale.encode(commandBuffer: commandBuffer, sourceTexture: blurredForeground, destinationTexture: fullBlurredForeground)
+                filters.bilinearScale.encode(commandBuffer: commandBuffer, sourceTexture: blurredBackground, destinationTexture: fullBlurredBackground)
+            }
+
+            // The full-resolution weighted textures are free after the large blur, so the second pass reuses
+            // them. Metal orders the encoders of one command buffer, which makes the reuse safe.
+            let packedForeground = isReduced ? try checkOut(width, height, .rgba16Float) : weightedForeground
+            let packedBackground = isReduced ? try checkOut(width, height, .rgba16Float) : weightedBackground
+            try ComputeDispatch.encode(
+                fuseAndPackPipeline,
+                textures: [imageTexture, maskTexture, fullBlurredForeground, fullBlurredBackground, packedForeground, packedBackground],
+                parameter: colorExponent,
+                width: width,
+                height: height,
+                commandBuffer: commandBuffer
+            )
+
+            // Small pass at full resolution. Its blur writes into the large-pass textures, which are free now.
+            let smallBox = filters.box(size: configuration.resolvedSmallKernelSize)
+            smallBox.encode(commandBuffer: commandBuffer, sourceTexture: packedForeground, destinationTexture: fullBlurredForeground)
+            smallBox.encode(commandBuffer: commandBuffer, sourceTexture: packedBackground, destinationTexture: fullBlurredBackground)
+
+            let output = try makeOutputTexture(width: width, height: height)
+            var compositeTextures = [imageTexture, maskTexture, fullBlurredForeground, fullBlurredBackground, output]
+            var foreground: (any MTLTexture)?
+            if configuration.outputsForeground {
+                let foregroundTexture = try makeOutputTexture(width: width, height: height)
+                compositeTextures.append(foregroundTexture)
+                foreground = foregroundTexture
+            }
+            try ComputeDispatch.encode(
+                configuration.outputsForeground ? fuseAndCompositeWithForegroundPipeline : fuseAndCompositePipeline,
+                textures: compositeTextures,
+                parameter: colorExponent,
+                width: width,
+                height: height,
+                commandBuffer: commandBuffer
+            )
+            return RefinementJob(output: output, foreground: foreground, borrowedTextures: borrowed)
+        } catch {
+            texturePool.checkIn(borrowed)
+            throw error
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func makeOutputTexture(width: Int, height: Int) throws -> any MTLTexture {
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba16Float,
+            width: width,
+            height: height,
+            mipmapped: false
+        )
+        descriptor.usage = [.shaderRead, .shaderWrite]
+        descriptor.storageMode = .private
+        guard let texture = device.makeTexture(descriptor: descriptor) else {
+            throw MatteError.outputCreationFailed
+        }
+        return texture
+    }
+
+    private static func foregroundConstants(writesForeground: Bool) -> MTLFunctionConstantValues {
+        let constants = MTLFunctionConstantValues()
+        var value = writesForeground
+        constants.setConstantValue(&value, type: .bool, index: 0)
+        return constants
+    }
+
+    private static func makeShaderLibrary(device: any MTLDevice) throws -> any MTLLibrary {
+        do {
+            return try device.makeLibrary(source: MatteShaderSource.code, options: nil)
+        } catch {
+            throw MatteError.shaderLibraryFailed(error.localizedDescription)
+        }
+    }
+}
