@@ -11,6 +11,20 @@ It works with any mask: Vision, a CoreML model, or one painted by hand.
 - No third-party dependencies (Metal, Metal Performance Shaders, Core Image, Vision, Accelerate)
 - `matte` command-line tool
 
+## Installation
+
+Add the package in Xcode (File > Add Package Dependencies) with the URL
+`https://github.com/tapos-datta/MatteKit.git`, or in `Package.swift`:
+
+```swift
+dependencies: [
+    .package(url: "https://github.com/tapos-datta/MatteKit.git", from: "0.3.0"),
+],
+targets: [
+    .target(name: "MyApp", dependencies: ["MatteKit"]),
+]
+```
+
 ## Usage
 
 ```swift
@@ -179,17 +193,15 @@ subject. Scores are weighted by the alpha that is shown.
 
 Median halo score, and in brackets the number of images darker than −0.1:
 
-| Mask | Plain cutout | Inpainting baseline | Exponent 1 | Exponent 2 | Exponent 3 |
-|---|---|---|---|---|---|
-| Vision person mask | 0.55 | 0.31 | 0.28 | 0.19 (1) | 0.14 (3) |
-| True alpha | 0.56 | 0.14 | −0.02 (26) | −0.10 (50) | −0.11 (52) |
-| True alpha dilated by 2 px | 0.61 | 0.43 | 0.46 | 0.40 | 0.36 |
-| Blurred 1/8-resolution alpha | 0.61 | 0.19 | 0.09 (11) | −0.03 (29) | −0.06 (34) |
+| Mask | Plain cutout | Exponent 1 | Exponent 2 | Exponent 3 |
+|---|---|---|---|---|
+| Vision person mask | 0.55 | 0.28 | 0.19 (1) | 0.14 (3) |
+| True alpha | 0.56 | −0.02 (26) | −0.10 (50) | −0.11 (52) |
+| True alpha dilated by 2 px | 0.61 | 0.46 | 0.40 | 0.36 |
+| Blurred 1/8-resolution alpha | 0.61 | 0.09 (11) | −0.03 (29) | −0.06 (34) |
 
-The inpainting baseline is a common OpenCV approach: Telea inpainting of the background at 384 × 384,
-then one Blur-Fusion pass (kernel 17) with the squared mask. With Vision masks, exponent 2 has less
-halo than exponent 1 on 99 of 100 images and less than the baseline on 95. With true alpha, exponent 1
-is already close to 0 and exponent 2 visibly darkens the edge on some images.
+With Vision masks, exponent 2 has less halo than exponent 1 on 99 of 100 images. With true alpha,
+exponent 1 is already close to 0 and exponent 2 visibly darkens the edge on some images.
 
 Inward feather on Vision masks (medians; edge band = 15 px around the true soft edge; visible halo is the
 background-ward score times the shown alpha):
@@ -209,15 +221,14 @@ edge alpha error rises on most of them.
 Apple M2 Pro, release build, warm, median of 20 runs, input already decoded. `refine` plus export to
 `CGImage`:
 
-| Image | Exponent 1 | Exponent 2 | Inpainting baseline (OpenCV, CPU) |
-|---|---|---|---|
-| 1080 × 1619 | 14 ms | 14 ms | 556 ms |
-| 3024 × 4535 | 90 ms | 98 ms | 1,444 ms |
-| 3238 × 4856 | 116 ms | 96 ms | 1,583 ms |
+| Image | Exponent 1 | Exponent 2 |
+|---|---|---|
+| 1080 × 1619 | 14 ms | 14 ms |
+| 3024 × 4535 | 90 ms | 98 ms |
+| 3238 × 4856 | 116 ms | 96 ms |
 
 The exponent costs no measurable time; the differences above are run-to-run noise. Writing a PNG adds
-about 50 ms at 1080 × 1619 and about 350 ms at 12–16 MP. The baseline spends about 516 ms in inpainting
-at every size.
+about 50 ms at 1080 × 1619 and about 350 ms at 12–16 MP.
 
 Reduced resolution, 3238 × 4856, foreground layer only. The difference is the 99th percentile over soft
 pixels, alpha-weighted, against full resolution, in 8-bit levels:
@@ -263,7 +274,7 @@ The app bundles no sample photos.
 
 ## Status
 
-Version 0.3 (in progress): demo app for photos, `VideoMatteSession` with temporal smoothing, and a live
+Version 0.3.0: demo app for photos, `VideoMatteSession` with temporal smoothing, and a live
 camera view. Version 0.2: photo refinement with your mask or a Vision mask, guided-filter mask refinement,
 edge controls, color mask exponent, inward feather, and settings per mask source.
 
