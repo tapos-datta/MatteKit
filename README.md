@@ -411,8 +411,8 @@ The app bundles no sample photos.
 
 ## Status
 
-Version 0.4.0 (in progress): consistent edge colors and the edge tint as the default; the output alpha
-keeps the input mask. Version 0.3.0: demo app for photos, `VideoMatteSession` with temporal smoothing, and a live
+Version 0.4.0, the first public release: consistent edge colors and the edge tint as the default; the
+output alpha keeps the input mask. Version 0.3.0: demo app for photos, `VideoMatteSession` with temporal smoothing, and a live
 camera view. Version 0.2: photo refinement with your mask or a Vision mask, guided-filter mask refinement,
 edge controls, color mask exponent, inward feather, and settings per mask source.
 
