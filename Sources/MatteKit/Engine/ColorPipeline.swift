@@ -14,6 +14,8 @@ struct PreparedInput {
     let height: Int
     let origin: CGPoint
     let outputColorSpace: CGColorSpace
+    /// Color space in which the mask render returns the mask's stored values.
+    let maskColorSpace: CGColorSpace
 }
 
 /// Converts between Core Image and the linear GPU textures of the engine.
@@ -27,6 +29,23 @@ final class ColorPipeline: @unchecked Sendable {
     /// Masks are data, not color. Rendering the mask in sRGB returns the stored values of a mask that is
     /// tagged sRGB, gray gamma 2.2 or untagged, which covers PNG files and Vision pixel buffers.
     static let maskColorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+    static let linearMaskColorSpace = CGColorSpace(name: CGColorSpace.linearSRGB)!
+
+    /// The color space that returns the stored values of `mask`. Core Image converts a tagged image into its
+    /// working space, so rendering back into the image's own space undoes that. A render needs an RGB space:
+    /// a linear gray mask uses linear sRGB, a gamma gray mask sRGB. An untagged mask stays in sRGB.
+    static func maskRenderColorSpace(for mask: CIImage) -> CGColorSpace {
+        guard let colorSpace = mask.colorSpace else { return maskColorSpace }
+        switch colorSpace.model {
+        case .rgb:
+            return colorSpace
+        case .monochrome:
+            let isLinear = CGColorSpaceCreateLinearized(colorSpace).map { CFEqual($0, colorSpace) } ?? false
+            return isLinear ? linearMaskColorSpace : maskColorSpace
+        default:
+            return maskColorSpace
+        }
+    }
 
     let context: CIContext
 
@@ -50,7 +69,10 @@ final class ColorPipeline: @unchecked Sendable {
         guard width <= maximumSide, height <= maximumSide else { throw MatteError.invalidImage }
 
         let toOrigin = CGAffineTransform(translationX: -integralExtent.minX, y: -integralExtent.minY)
-        let imageAtOrigin = image.transformed(by: toOrigin)
+        // The image's alpha is not part of the input: the mask is the matte. Core Image keeps colors
+        // premultiplied, and setting alpha to 1 alone would keep a half-transparent pixel half as bright, so
+        // the colors are unpremultiplied first. A pixel with alpha 0 has no color left and stays black.
+        let imageAtOrigin = image.unpremultiplyingAlpha().settingAlphaOne(in: extent).transformed(by: toOrigin)
         let targetExtent = CGRect(x: 0, y: 0, width: width, height: height)
 
         let alignedMask: CIImage
@@ -77,7 +99,8 @@ final class ColorPipeline: @unchecked Sendable {
             width: width,
             height: height,
             origin: integralExtent.origin,
-            outputColorSpace: Self.outputColorSpace(for: image)
+            outputColorSpace: Self.outputColorSpace(for: image),
+            maskColorSpace: Self.maskRenderColorSpace(for: mask)
         )
     }
 
@@ -91,13 +114,16 @@ final class ColorPipeline: @unchecked Sendable {
         )
     }
 
+    /// Renders the mask into `texture` in its stored values. Into an `rgba16Float` texture the render keeps
+    /// all four channels, premultiplied, so a later step can read red or alpha; into an `r16Float` texture it
+    /// keeps red only, which suits masks without alpha.
     func encodeMask(_ input: PreparedInput, into texture: any MTLTexture, commandBuffer: any MTLCommandBuffer) {
         context.render(
             input.alignedMask,
             to: texture,
             commandBuffer: commandBuffer,
             bounds: CGRect(x: 0, y: 0, width: input.width, height: input.height),
-            colorSpace: Self.maskColorSpace
+            colorSpace: input.maskColorSpace
         )
     }
 

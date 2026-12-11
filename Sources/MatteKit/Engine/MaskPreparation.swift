@@ -42,6 +42,9 @@ final class MaskPreparation {
     private let hardStepStatisticsPipeline: any MTLComputePipelineState
     private let rowMean: MPSImageReduceRowMean
     private let columnMean: MPSImageReduceColumnMean
+    private let selectChannelPipeline: any MTLComputePipelineState
+    private let rowMinimum: MPSImageReduceRowMin
+    private let columnMinimum: MPSImageReduceColumnMin
     private let temporalSmoothPipeline: any MTLComputePipelineState
 
     init(device: any MTLDevice, library: any MTLLibrary, filters: FilterCache) throws {
@@ -55,6 +58,9 @@ final class MaskPreparation {
         hardStepStatisticsPipeline = try ComputeDispatch.makePipeline(named: "hardStepStatistics", library: library, device: device)
         rowMean = MPSImageReduceRowMean(device: device)
         columnMean = MPSImageReduceColumnMean(device: device)
+        selectChannelPipeline = try ComputeDispatch.makePipeline(named: "selectMaskChannel", library: library, device: device)
+        rowMinimum = MPSImageReduceRowMin(device: device)
+        columnMinimum = MPSImageReduceColumnMin(device: device)
         temporalSmoothPipeline = try ComputeDispatch.makePipeline(named: "temporalSmooth", library: library, device: device)
     }
 
@@ -104,6 +110,40 @@ final class MaskPreparation {
         return PreparedMasks(alpha: current, colors: colors)
     }
 
+    /// Reads the matte from the RGBA mask render: red or alpha, as `channel` says. `.automatic` needs the
+    /// smallest alpha of the mask, which two reductions bring to one pixel without a CPU wait.
+    func encodeChannel(
+        rendered: any MTLTexture,
+        channel: MaskChannel,
+        commandBuffer: any MTLCommandBuffer,
+        borrow: Borrow
+    ) throws -> any MTLTexture {
+        let output = try borrow(rendered.width, rendered.height, .r16Float)
+        var minimum = rendered
+        let mode: Float
+        switch channel {
+        case .automatic:
+            mode = 0.0
+            let rowMinima = try borrow(1, rendered.height, .rgba16Float)
+            minimum = try borrow(1, 1, .rgba16Float)
+            rowMinimum.encode(commandBuffer: commandBuffer, sourceTexture: rendered, destinationTexture: rowMinima)
+            columnMinimum.encode(commandBuffer: commandBuffer, sourceTexture: rowMinima, destinationTexture: minimum)
+        case .red:
+            mode = 1.0
+        case .alpha:
+            mode = 2.0
+        }
+        try ComputeDispatch.encode(
+            selectChannelPipeline,
+            textures: [rendered, minimum, output],
+            parameter: mode,
+            width: rendered.width,
+            height: rendered.height,
+            commandBuffer: commandBuffer
+        )
+        return output
+    }
+
     /// Window that finds a hard step: wide enough to cover the reach of the 0.8 px Gaussian on both sides.
     static let hardStepWindow = 5
 
@@ -126,7 +166,7 @@ final class MaskPreparation {
         let statistics = try borrow(mask.width, mask.height, .rg32Float)
         try ComputeDispatch.encode(
             hardStepStatisticsPipeline,
-            textures: [mask, minimum, maximum, statistics],
+            textures: [mask, statistics],
             width: mask.width,
             height: mask.height,
             commandBuffer: commandBuffer

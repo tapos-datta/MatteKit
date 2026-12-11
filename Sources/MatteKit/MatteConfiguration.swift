@@ -27,6 +27,17 @@ public enum MaskRefinement: Sendable, Equatable {
     case guidedFilter(radius: Int? = nil, epsilon: Float = 0.0001)
 }
 
+/// Which channel of the mask image holds the matte.
+public enum MaskChannel: Sendable, Equatable {
+    /// Alpha when any mask pixel is not opaque, such as a cutout PNG or an alpha-only image; otherwise red,
+    /// as in a gray mask file or a Vision mask.
+    case automatic
+    /// The red channel, as a stored value. On a mask with transparency, red is read without the alpha.
+    case red
+    /// The alpha channel.
+    case alpha
+}
+
 /// Width of an inward feather.
 public enum FeatherWidth: Sendable, Equatable {
     /// 0.5 % of the long image side, from 2 to 24 px.
@@ -91,6 +102,9 @@ public struct MatteConfiguration: Sendable, Equatable {
     /// Foreground color estimation. The default is `.consistent()`.
     public var colorEstimation: ColorEstimation
 
+    /// The mask channel to read. The default, `.automatic`, reads alpha when the mask has transparency.
+    public var maskChannel: MaskChannel
+
     /// How strongly the edge band takes the hue of the nearby subject, from 0 (off) to 1. The default is 0.5.
     ///
     /// Runs after `colorEstimation`. The core is the surely-opaque part of the mask, eroded by a band of about
@@ -146,6 +160,7 @@ public struct MatteConfiguration: Sendable, Equatable {
     public init(
         colorEstimation: ColorEstimation = .consistent(),
         edgeTint: Float = 0.5,
+        maskChannel: MaskChannel = .automatic,
         largeBlurSize: BlurSize = .automatic,
         smallBlurSize: Int = 7,
         largePassScale: Float = 1.0,
@@ -158,6 +173,7 @@ public struct MatteConfiguration: Sendable, Equatable {
     ) {
         self.colorEstimation = colorEstimation
         self.edgeTint = edgeTint
+        self.maskChannel = maskChannel
         self.largeBlurSize = largeBlurSize
         self.smallBlurSize = smallBlurSize
         self.largePassScale = largePassScale

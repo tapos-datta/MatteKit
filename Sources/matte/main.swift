@@ -25,7 +25,8 @@ let usage = """
     Without --mask, Apple Vision makes the mask.
 
     Mask:
-      --mask <path>              Mask image. The red channel is the matte (black = background).
+      --mask <path>              Mask image: its alpha when it has transparency, else its red channel
+                                 (black or transparent = background).
       --subject <kind>           Vision subject when --mask is left out: foreground (default) or person.
       --guided-filter            Snap the mask to image edges (guided filter).
       --guided-radius <px>       Guided filter radius. Default: 3 % of the short side. Turns the filter on.

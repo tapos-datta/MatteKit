@@ -81,11 +81,14 @@ final class MatteEngine {
     ///   - output: Receives the cutout. `nil` makes a new texture, which a photo result keeps; a video session
     ///     passes its own texture, so frames allocate nothing.
     ///   - temporal: The previous frame's mask, for video. `nil` for photos.
+    ///   - maskIsOpaque: The mask has no alpha by its format, such as a one-component pixel buffer. Its red
+    ///     channel is then rendered straight into the mask texture, without the RGBA render and the channel step.
     func encodeRefinement(
         input: PreparedInput,
         configuration: MatteConfiguration,
         output providedOutput: (any MTLTexture)? = nil,
         temporal: TemporalMask? = nil,
+        maskIsOpaque: Bool = false,
         commandBuffer: any MTLCommandBuffer
     ) throws -> RefinementJob {
         let width = input.width
@@ -99,9 +102,21 @@ final class MatteEngine {
 
         do {
             let imageTexture = try checkOut(width, height, .rgba16Float)
-            let uploadedMask = try checkOut(width, height, .r16Float)
             colorPipeline.encodeImage(input, into: imageTexture, commandBuffer: commandBuffer)
-            colorPipeline.encodeMask(input, into: uploadedMask, commandBuffer: commandBuffer)
+            let uploadedMask: any MTLTexture
+            if maskIsOpaque && configuration.maskChannel != .alpha {
+                uploadedMask = try checkOut(width, height, .r16Float)
+                colorPipeline.encodeMask(input, into: uploadedMask, commandBuffer: commandBuffer)
+            } else {
+                let renderedMask = try checkOut(width, height, .rgba16Float)
+                colorPipeline.encodeMask(input, into: renderedMask, commandBuffer: commandBuffer)
+                uploadedMask = try maskPreparation.encodeChannel(
+                    rendered: renderedMask,
+                    channel: configuration.maskChannel,
+                    commandBuffer: commandBuffer,
+                    borrow: checkOut
+                )
+            }
             let masks = try maskPreparation.encode(
                 image: imageTexture,
                 mask: uploadedMask,
