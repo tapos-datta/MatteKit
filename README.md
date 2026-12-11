@@ -11,6 +11,11 @@ It works with any mask: Vision, a CoreML model, or one painted by hand.
 - No third-party dependencies (Metal, Metal Performance Shaders, Core Image, Vision, Accelerate)
 - `matte` command-line tool
 
+![Close-ups of hair and fur: Vision only shows a fringe of the old sky or grass, Vision + MatteKit shows the subject's own color](Docs/images/hero.jpg)
+
+*Same Vision mask, same alpha. Left of each pair: the cutout from Vision alone. Right: after MatteKit. More in
+[Examples](#examples).*
+
 ## Installation
 
 Add the package in Xcode (File > Add Package Dependencies) with the URL
@@ -100,6 +105,36 @@ leave no ghost. Call `reset()` after a cut or a camera switch.
 | `outputsForeground` | `false` | Fill `result.foreground` with the decontaminated colors |
 | `alphaFormat` | `.straight` | Alpha of `cgImage()` and of video frames; PNG output is always straight |
 | `temporalSmoothing` | `0.0` | Share of the previous frame's mask that a video frame keeps, 0 to 0.95 (`.video`: 0.6) |
+
+## Examples
+
+Each photo is cut out with its Vision mask by the `matte` command with default settings, and shown over a
+new plain color. "Vision only" is the photo multiplied by the same mask: the same alpha, the original edge
+colors. The close-ups are where the two differ most.
+
+![Loose hair against sky, Vision person mask](Docs/images/example-hair-sky.jpg)
+
+![Dog on grass, Vision foreground mask](Docs/images/example-dog-grass.jpg)
+
+![Cat on grass, Vision foreground mask](Docs/images/example-cat-grass.jpg)
+
+![Long hair against a wall, Vision person mask](Docs/images/example-hair-wall.jpg)
+
+### Limits
+
+MatteKit changes colors, never the mask. Where the mask itself is wrong, the error stays visible, and the
+edge tint can make it stand out:
+
+![Two mask errors: wall inside the person mask gets the skin hue; grass blades inside the dog mask give streaks](Docs/images/limits.jpg)
+
+- **Background inside the mask.** The Vision person mask includes a shadowed piece of wall next to the arm.
+  The edge tint takes it for a blend of skin and wall and gives it the skin hue.
+- **Thin objects in front of the subject.** Grass blades lie over the paw, and the mask cuts through them.
+  The tint smears them into streaks.
+
+Set `edgeTint` lower, or improve the mask (for example with the guided filter), when such errors matter.
+
+Photo credits: [Docs/images/CREDITS.md](Docs/images/CREDITS.md). All four photos are CC0.
 
 ## Method
 
