@@ -129,16 +129,27 @@ ruleset_id() {
     gh api "repos/$repository/rulesets" --jq ".[] | select(.name == \"$1\") | .id"
 }
 
-# Prints the current ruleset in the same shape as the target, or {} when it does not exist.
+# Prints the current ruleset in the same shape as the target ruleset, or {} when it does not exist.
+# GitHub adds default parameters that this script does not set (for example "required_reviewers"),
+# so a rule's parameters are compared only by the keys that the target rule sets. A rule that the
+# target does not have keeps all its parameters, so it shows up in the difference.
 current_ruleset() {
-    local id
-    id=$(ruleset_id "$1")
+    local target=$1 id
+    id=$(ruleset_id "$(jq -r .name <<<"$target")")
     if [[ -z $id ]]; then
         echo '{}'
         return
     fi
-    gh api "repos/$repository/rulesets/$id" \
-        | jq '{name, target, enforcement, bypass_actors, conditions, rules: [.rules[] | {type} + (if .parameters then {parameters} else {} end)]}'
+    gh api "repos/$repository/rulesets/$id" | jq --argjson target "$target" '{
+        name, target, enforcement, bypass_actors, conditions,
+        rules: [.rules[] | . as $rule
+            | ([$target.rules[] | select(.type == $rule.type) | .parameters] | first // null) as $target_parameters
+            | {type}
+            + (if $rule.parameters == null then {}
+               elif $target_parameters == null then {parameters}
+               else {parameters: ($rule.parameters | with_entries(select(.key as $key | $target_parameters | has($key))))}
+               end)]
+    }'
 }
 
 step "Comparing the settings of $repository"
@@ -147,8 +158,8 @@ show_difference "workflow token" "$(gh api "repos/$repository/actions/permission
 show_difference "outside contributor workflows" \
     "$(gh api "repos/$repository/actions/permissions/fork-pr-contributor-approval" 2>/dev/null || echo '{}')" \
     "$fork_approval"
-show_difference "ruleset Protect main" "$(current_ruleset "Protect main")" "$main_ruleset"
-show_difference "ruleset Protect version tags" "$(current_ruleset "Protect version tags")" "$tag_ruleset"
+show_difference "ruleset Protect main" "$(current_ruleset "$main_ruleset")" "$main_ruleset"
+show_difference "ruleset Protect version tags" "$(current_ruleset "$tag_ruleset")" "$tag_ruleset"
 
 if [[ $apply == false ]]; then
     echo
