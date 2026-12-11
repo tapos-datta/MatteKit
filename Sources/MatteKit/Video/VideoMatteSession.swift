@@ -57,14 +57,16 @@ public final class VideoMatteSession {
         let maskImage = try MaskPixelBuffer.makeImage(mask)
         let width = CVPixelBufferGetWidth(image)
         let height = CVPixelBufferGetHeight(image)
-        var frameState = try currentState(width: width, height: height)
 
+        // Validate the frame before the session changes: a bad frame must not replace the state of the
+        // current size and lose the previous mask.
         let colorPipeline = engine.colorPipeline
         let input = try colorPipeline.prepare(
             image: CIImage(cvPixelBuffer: image),
             mask: maskImage,
             maximumSide: engine.maximumTextureSide
         )
+        var frameState = try currentState(width: width, height: height)
         var frameConfiguration = configuration
         frameConfiguration.outputsForeground = false
 
@@ -84,11 +86,13 @@ public final class VideoMatteSession {
         guard let commandBuffer = engine.commandQueue.makeCommandBuffer() else {
             throw MatteError.commandBufferFailed("The command queue returned no command buffer.")
         }
+        // A one-component mask has no alpha, so each frame skips the RGBA render and the alpha search.
         let job = try engine.encodeRefinement(
             input: input,
             configuration: frameConfiguration,
             output: frameState.output,
             temporal: temporal,
+            maskIsOpaque: MaskPixelBuffer.supportedFormats.contains(CVPixelBufferGetPixelFormatType(mask)),
             commandBuffer: commandBuffer
         )
         commandBuffer.commit()
@@ -103,6 +107,9 @@ public final class VideoMatteSession {
         state = frameState
 
         let pixelBuffer = try makePixelBuffer(from: frameState.pixelBufferPool)
+        // A pooled buffer keeps the attachments of its last frame. Propagation only adds and overwrites, so a
+        // color space that the new frame lacks would survive without the removal.
+        CVBufferRemoveAllAttachments(pixelBuffer)
         CVBufferPropagateAttachments(image, pixelBuffer)
         try colorPipeline.render(
             colorPipeline.makeOutputImage(from: frameState.output, origin: .zero),
@@ -118,15 +125,32 @@ public final class VideoMatteSession {
         state?.newestMaskIndex = nil
     }
 
-    /// Releases pooled textures. The next frame allocates them again.
+    /// Releases pooled textures, the output texture, the masks and the pixel buffer pool, for example on a
+    /// memory warning. The next frame allocates them again and starts without a previous mask. Pixel buffers
+    /// that the caller still holds stay valid.
     public func purgeCaches() {
         engine.texturePool.purge()
+        state = nil
+    }
+
+    /// True while the session holds the textures and pixel buffer pool of a frame size. Tests use it.
+    var hasFrameState: Bool {
+        state != nil
+    }
+
+    /// True while the session holds the previous frame's mask. Tests use it.
+    var hasPreviousMask: Bool {
+        state?.newestMaskIndex != nil
     }
 
     // MARK: - Counters for tests
 
     var textureAllocationCount: Int {
         engine.texturePool.allocationCount
+    }
+
+    func poolContains(width: Int, height: Int, pixelFormat: MTLPixelFormat) -> Bool {
+        engine.texturePool.contains(width: width, height: height, pixelFormat: pixelFormat)
     }
 
     private(set) var frameStateAllocationCount = 0

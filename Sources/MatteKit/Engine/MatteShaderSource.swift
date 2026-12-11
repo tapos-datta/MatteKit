@@ -168,7 +168,8 @@ kernel void guidedCoefficients(texture2d<float, access::read> blurred0 [[texture
 
     float3 slope = float3(inverse00 * covariance.r + inverse01 * covariance.g + inverse02 * covariance.b,
                           inverse01 * covariance.r + inverse11 * covariance.g + inverse12 * covariance.b,
-                          inverse02 * covariance.r + inverse12 * covariance.g + inverse22 * covariance.b) / determinant;
+                          inverse02 * covariance.r + inverse12 * covariance.g + inverse22 * covariance.b)
+        / max(determinant, 1e-12f);
     float offset = meanMask - dot(slope, meanColor);
     coefficients.write(float4(slope, offset), position);
 }
@@ -248,27 +249,55 @@ kernel void blendMasks(texture2d<float, access::read> lower [[texture(0)]],
     output.write(float4(value, 0.0f, 0.0f, 1.0f), position);
 }
 
-// Hard-step antialias. A mask is hard when almost no pixel near its edges is graded, as from a drawing tool or
-// a thresholded model; its steps would show as a jagged line over a new background. A graded mask, such as the
-// upscaled ramp of a Vision mask or a matte with fine strands, has many graded pixels there and stays as given.
-
-// Near an edge: the 5 × 5 window spans at least half of 0...1. r = graded and near an edge, g = near an edge.
-kernel void hardStepStatistics(texture2d<float, access::read> mask [[texture(0)]],
-                               texture2d<float, access::read> minimum [[texture(1)]],
-                               texture2d<float, access::read> maximum [[texture(2)]],
-                               texture2d<float, access::write> statistics [[texture(3)]],
-                               uint2 position [[thread_position_in_grid]]) {
-    if (position.x >= statistics.get_width() || position.y >= statistics.get_height()) {
+// Mask channel. Core Image renders the mask premultiplied, so red is divided by alpha. mode 0 (automatic):
+// alpha when any pixel is not opaque, else red; 1: red; 2: alpha. `minimum` holds the smallest alpha.
+kernel void selectMaskChannel(texture2d<float, access::read> rendered [[texture(0)]],
+                              texture2d<float, access::read> minimum [[texture(1)]],
+                              texture2d<float, access::write> output [[texture(2)]],
+                              constant float &mode [[buffer(0)]],
+                              uint2 position [[thread_position_in_grid]]) {
+    if (position.x >= output.get_width() || position.y >= output.get_height()) {
         return;
     }
-    float value = mask.read(position).r;
-    float nearEdge = maximum.read(position).r - minimum.read(position).r >= 0.5f ? 1.0f : 0.0f;
-    float graded = value > 0.1f && value < 0.9f ? 1.0f : 0.0f;
-    statistics.write(float4(graded * nearEdge, nearEdge, 0.0f, 1.0f), position);
+    float4 value = rendered.read(position);
+    float red = value.a > 1e-4f ? value.r / value.a : 0.0f;
+    bool usesAlpha = mode > 1.5f || (mode < 0.5f && minimum.read(uint2(0, 0)).a < 0.999f);
+    output.write(float4(saturate(usesAlpha ? value.a : red), 0.0f, 0.0f, 1.0f), position);
 }
 
-// Replaces the mask by its smoothed version at hard steps, scaled by how hard the whole mask is: a share of
-// graded edge pixels below 10 % counts as hard, above 25 % as graded.
+// Hard-step antialias. A mask is hard when almost no pixel at its edges is graded, as from a drawing tool or
+// a thresholded model; its steps would show as a jagged line over a new background. A graded mask, such as the
+// upscaled ramp of a Vision mask, a matte with fine strands or a mask with a 1 px antialiased edge, has many
+// graded pixels there and stays as given.
+
+// At an edge: the 3 × 3 window spans at least half of 0...1. A narrow window keeps the count to the pixels
+// next to a step, where a 1 px antialiased edge has its graded pixels. r = graded and at an edge, g = at an edge.
+kernel void hardStepStatistics(texture2d<float, access::read> mask [[texture(0)]],
+                               texture2d<float, access::write> statistics [[texture(1)]],
+                               uint2 position [[thread_position_in_grid]]) {
+    int2 size = int2(mask.get_width(), mask.get_height());
+    if (position.x >= uint(size.x) || position.y >= uint(size.y)) {
+        return;
+    }
+    float lowest = 1.0f;
+    float highest = 0.0f;
+    for (int dy = -1; dy <= 1; dy++) {
+        for (int dx = -1; dx <= 1; dx++) {
+            int2 sample = clamp(int2(position) + int2(dx, dy), int2(0), size - 1);
+            float value = mask.read(uint2(sample)).r;
+            lowest = min(lowest, value);
+            highest = max(highest, value);
+        }
+    }
+    float value = mask.read(position).r;
+    float atEdge = highest - lowest >= 0.5f ? 1.0f : 0.0f;
+    float graded = value > 0.1f && value < 0.9f ? 1.0f : 0.0f;
+    statistics.write(float4(graded * atEdge, atEdge, 0.0f, 1.0f), position);
+}
+
+// Replaces the mask by its smoothed version at hard steps (5 × 5 range, the reach of the 0.8 px Gaussian),
+// scaled by how hard the whole mask is: a share of graded edge pixels below 5 % counts as hard, above 15 % as
+// graded.
 kernel void antialiasHardSteps(texture2d<float, access::read> mask [[texture(0)]],
                                texture2d<float, access::read> minimum [[texture(1)]],
                                texture2d<float, access::read> maximum [[texture(2)]],
@@ -280,7 +309,7 @@ kernel void antialiasHardSteps(texture2d<float, access::read> mask [[texture(0)]
         return;
     }
     float2 means = meanStatistics.read(uint2(0, 0)).rg;
-    float hardness = means.g > 0.0f ? 1.0f - smoothstep(0.1f, 0.25f, means.r / means.g) : 0.0f;
+    float hardness = means.g > 0.0f ? 1.0f - smoothstep(0.05f, 0.15f, means.r / means.g) : 0.0f;
     float range = maximum.read(position).r - minimum.read(position).r;
     float value = mix(mask.read(position).r, smoothed.read(position).r, hardness * smoothstep(0.6f, 0.9f, range));
     output.write(float4(value, 0.0f, 0.0f, 1.0f), position);
@@ -600,7 +629,8 @@ kernel void edgeTintComposite(texture2d<float, access::read> image [[texture(0)]
         float4 core = fillWith(float4(image.read(position).rgb * seedWeight, seedWeight), coarseSample(filledCore, position, size));
         float coreLuminance = dot(core.rgb, kLuminance);
         if (core.a > 0.0f && coreLuminance > 1e-4f) {
-            float target = dot(color, kLuminance);
+            // Out-of-gamut input can have a negative luminance, which would invert the core color.
+            float target = max(dot(color, kLuminance), 0.0f);
             float negativeBrightest = brightestCore.read(position).r;
             if (negativeBrightest < kNoCore) {
                 target = min(target, -negativeBrightest);

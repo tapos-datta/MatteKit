@@ -41,10 +41,13 @@ public struct VisionMaskProvider: MaskProvider {
         return configuration
     }
 
+    /// - Throws: `CancellationError` when the task is cancelled before or during the request. Vision cannot be
+    ///   stopped once it runs, so a request that started finishes before the error.
     public func mask(for image: CIImage) async throws -> CIImage {
+        try Task.checkCancellation()
         let target = target
         // Vision blocks the calling thread, so it runs on a dispatch queue instead of the cooperative pool.
-        return try await withCheckedThrowingContinuation { continuation in
+        let mask: CIImage = try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 do {
                     continuation.resume(returning: try Self.makeMask(for: image, target: target))
@@ -53,6 +56,8 @@ public struct VisionMaskProvider: MaskProvider {
                 }
             }
         }
+        try Task.checkCancellation()
+        return mask
     }
 
     private static func makeMask(for image: CIImage, target: Target) throws -> CIImage {

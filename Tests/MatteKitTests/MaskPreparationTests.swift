@@ -255,6 +255,20 @@ struct MaskPreparationTests {
         #expect(maximumDifference < 0.001, "maximum difference \(maximumDifference)")
     }
 
+    /// A disc with a 1 px antialiased edge, as drawing tools make it, is graded: it stays as given.
+    @Test func onePixelAntialiasedMaskIsUnchanged() throws {
+        let width = 256
+        let height = 256
+        let mask = (0..<(width * height)).map { index -> Float in
+            let x = Float(index % width) + 0.5 - 128
+            let y = Float(index / width) + 0.5 - 128
+            return MaskFixtures.halfRounded(min(max(0.5 - ((x * x + y * y).squareRoot() - 80), 0), 1))
+        }
+        let prepared = try MaskPreparationHarness.prepare(mask: mask, width: width, height: height, configuration: .photo)
+        let maximumDifference = zip(prepared.alpha, mask).map { abs($0 - $1) }.max() ?? 1
+        #expect(maximumDifference < 0.002, "maximum difference \(maximumDifference)")
+    }
+
     @Test func inwardFeatherWidth() {
         func width(_ feather: FeatherWidth?, longSide: Int) -> Float {
             MatteConfiguration(edge: EdgeAdjustment(inwardFeather: feather)).resolvedInwardFeatherWidth(longSide: longSide)

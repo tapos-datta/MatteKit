@@ -200,6 +200,56 @@ struct VideoSessionTests {
         #expect(afterResize.allSatisfy { abs($0 - 0.6) < 0.01 })
     }
 
+    /// A frame that fails validation leaves the session as it was: same size, previous mask kept.
+    @Test func invalidFrameKeepsThePreviousMask() throws {
+        let session = try VideoMatteSession(configuration: .video)
+        _ = try session.process(image: Self.makeFrame(), mask: Self.makeMask(Self.disc(radius: 20)))
+        #expect(session.hasPreviousMask)
+        let tooWide = Self.makeFrame(width: 16_385, height: 1)
+        #expect(throws: MatteError.invalidImage) {
+            _ = try session.process(image: tooWide, mask: Self.makeMask(Self.disc(radius: 20)))
+        }
+        #expect(session.hasPreviousMask)
+        #expect(session.frameStateAllocationCount == 1)
+    }
+
+    /// A pooled output buffer must not keep a color tag from an earlier frame that the new frame lacks.
+    @Test func outputDropsStaleAttachments() throws {
+        let session = try VideoMatteSession(configuration: .video)
+        let mask = Self.makeMask(Self.disc(radius: 20))
+        let tagged = Self.makeFrame()
+        CVBufferSetAttachment(tagged, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_P3_D65, .shouldPropagate)
+        do {
+            let first = try session.process(image: tagged, mask: mask)
+            #expect(CVBufferCopyAttachment(first, kCVImageBufferColorPrimariesKey, nil) != nil)
+        }
+        // The pool hands the released buffer out again.
+        for _ in 0..<VideoMatteSession.maximumPixelBuffersInUse {
+            let output = try session.process(image: Self.makeFrame(), mask: mask)
+            #expect(CVBufferCopyAttachment(output, kCVImageBufferColorPrimariesKey, nil) == nil)
+        }
+    }
+
+    /// A one-component mask has no alpha: frames skip the RGBA mask render and the alpha search.
+    @Test func oneComponentMaskSkipsTheChannelStep() throws {
+        let session = try VideoMatteSession(configuration: .video)
+        _ = try session.process(image: Self.makeFrame(), mask: Self.makeMask(Self.disc(radius: 20)))
+        // The alpha search reduces each row to a 1 × height texture; nothing else has that size.
+        #expect(!session.poolContains(width: 1, height: Self.height, pixelFormat: .rgba16Float))
+    }
+
+    @Test func purgeCachesReleasesTheFrameState() throws {
+        let session = try VideoMatteSession(configuration: .video)
+        let mask = Self.makeMask(Self.disc(radius: 20))
+        _ = try session.process(image: Self.makeFrame(), mask: mask)
+        #expect(session.hasFrameState)
+        session.purgeCaches()
+        #expect(!session.hasFrameState)
+        _ = try session.process(image: Self.makeFrame(), mask: mask)
+        #expect(session.hasFrameState)
+        #expect(session.frameStateAllocationCount == 2)
+    }
+
     @Test func unsupportedFormatsThrow() throws {
         let session = try VideoMatteSession()
         let mask = Self.makeMask(Self.disc(radius: 20))

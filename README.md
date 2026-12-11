@@ -23,12 +23,15 @@ Add the package in Xcode (File > Add Package Dependencies) with the URL
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/tapos-datta/MatteKit.git", from: "0.3.0"),
+    .package(url: "https://github.com/tapos-datta/MatteKit.git", .upToNextMinor(from: "0.4.0")),
 ],
 targets: [
     .target(name: "MyApp", dependencies: ["MatteKit"]),
 ]
 ```
+
+Before 1.0, a minor version can change the output, as 0.4 did with new edge colors. `.upToNextMinor` takes
+bug fixes only; move to the next minor version on purpose.
 
 ## Usage
 
@@ -58,8 +61,16 @@ swift build -c release
 .build/release/matte photo.heic --mask rough.png -o cutout.png --guided-filter --edge-shift -0.5
 ```
 
-The mask is read from its red channel as stored values (black = background, white = foreground).
-It is scaled to the image size when the sizes differ. `result.mask` follows the same convention.
+The mask is read as stored values (black or transparent = background, white or opaque = foreground): from
+its alpha channel when it has transparency, such as a cutout PNG or an alpha-only image, otherwise from its red
+channel, such as a gray mask file or a Vision mask. `configuration.maskChannel` can choose the channel. The
+mask's color space does not change its values: a linear gray 0.5 stays 0.5. It is scaled to the image size
+when the sizes differ. `result.mask` follows the same convention. The image's own alpha is ignored.
+
+One `MatteProcessor` runs one refinement on the GPU at a time; concurrent calls wait in order, so their
+memory never adds up. On iOS a refinement first estimates the memory it needs and throws
+`MatteError.insufficientMemory` instead of starting when the app has too little. Errors have readable
+descriptions, and a cancelled task throws `CancellationError`.
 
 Any segmentation model can supply masks through the `MaskProvider` protocol:
 
@@ -143,8 +154,9 @@ All math runs on `rgba16Float` textures in linear Display P3, so sRGB and P3 sou
 The output alpha is the input mask. Only the edits that you ask for change it: the guided filter, `edge.shift`,
 `edge.feather` and, for video, temporal smoothing. One exception: a hard 0/1 mask, such as one from a drawing
 tool or a thresholded model, gets a 0.8 px antialias at its steps, so it blends with a new background. The
-decision is made for the whole mask: a graded mask, such as a Vision mask or a matte with fine strands, stays
-exactly as given.
+decision is made for the whole mask: when fewer than 5 % of the pixels next to its steps are graded, the mask
+is hard; above 15 % it is graded and stays exactly as given. Vision masks, mattes with fine strands and masks
+with a 1 px antialiased edge are graded.
 
 ### Consistent colors (default)
 

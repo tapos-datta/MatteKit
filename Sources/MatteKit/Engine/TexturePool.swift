@@ -36,7 +36,9 @@ final class TexturePool {
         descriptor.usage = [.shaderRead, .shaderWrite, .renderTarget]
         descriptor.storageMode = .private
         guard let texture = device.makeTexture(descriptor: descriptor) else {
-            throw MatteError.commandBufferFailed("Texture allocation failed (\(width)x\(height)).")
+            // Metal returns nil when the memory runs out; the size alone is within the limits checked earlier.
+            let bytes = device.heapTextureSizeAndAlign(descriptor: descriptor).size
+            throw MatteError.insufficientMemory(required: bytes, available: nil)
         }
         allocationCount += 1
         return texture
@@ -62,6 +64,24 @@ final class TexturePool {
             kept[key] = Array(availableTextures[key, default: []].suffix(count))
         }
         availableTextures = kept
+    }
+
+    /// Bytes of pooled textures that a refinement of a `width` × `height` image reuses: the full size, the
+    /// pull-push levels and the one-column reductions. Textures of other sizes stay allocated until that
+    /// refinement returns its textures, so they do not count.
+    func reusableBytes(width: Int, height: Int) -> Int {
+        var sizes: Set<[Int]> = [[width, height], [1, height], [1, 1]]
+        for level in PullPushFill.levelSizes(width: width, height: height) {
+            sizes.insert([level.width, level.height])
+        }
+        return availableTextures.values.joined()
+            .filter { sizes.contains([$0.width, $0.height]) }
+            .reduce(0) { $0 + $1.allocatedSize }
+    }
+
+    /// True when the pool holds a texture of this size and format. Tests use it.
+    func contains(width: Int, height: Int, pixelFormat: MTLPixelFormat) -> Bool {
+        availableTextures[Key(width: width, height: height, pixelFormat: pixelFormat.rawValue)]?.isEmpty == false
     }
 
     func purge() {

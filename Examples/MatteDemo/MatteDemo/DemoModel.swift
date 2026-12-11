@@ -286,25 +286,11 @@ final class DemoModel {
         return (plain, mask)
     }
 
-    private nonisolated static let metalUnavailableMessage = "Metal is not available on this device."
+    private nonisolated static let metalUnavailableMessage = MatteError.metalUnavailable.localizedDescription
 
-    /// Also used on the camera queue, so it reads no state.
+    /// Also used on the camera queue, so it reads no state. MatteKit errors describe themselves.
     nonisolated static func describe(_ error: any Error) -> String {
-        switch error {
-        case let error as MatteError:
-            switch error {
-            case .noForegroundFound: "No subject found in this photo."
-            case .segmentationFailed(let reason): "Vision failed: \(reason)"
-            case .invalidImage: "The photo is empty or larger than the GPU texture limit."
-            case .invalidMask: "The mask image is empty."
-            case .metalUnavailable: metalUnavailableMessage
-            case .unsupportedPixelFormat: "The mask has a pixel format that MatteKit cannot read."
-            case .shaderLibraryFailed(let reason), .commandBufferFailed(let reason): "GPU error: \(reason)"
-            case .outputCreationFailed: "The cutout could not be created."
-            }
-        default:
-            error.localizedDescription
-        }
+        error.localizedDescription
     }
 }
 
