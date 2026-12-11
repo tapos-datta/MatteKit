@@ -10,9 +10,25 @@ struct TemporalMask {
     let smoothing: Float
 }
 
-/// Encodes the optional mask stages that run before foreground estimation:
-/// guided filter, then edge shift, then feather, then inward feather, then temporal smoothing for video.
-/// A stage that is off encodes nothing.
+/// The two masks of one refinement.
+struct PreparedMasks {
+    /// Alpha of the output: the input mask with the edits that the configuration asks for explicitly.
+    let alpha: any MTLTexture
+    /// Drives the color estimation and the edge tint: `alpha` with the inward feather. The same texture as
+    /// `alpha` when the inward feather is off.
+    let colors: any MTLTexture
+}
+
+/// Encodes the mask stages that run before foreground estimation. The antialias of hard steps, then the
+/// optional guided filter, edge shift, feather and, for video, temporal smoothing give the output alpha; the
+/// optional inward feather then gives the mask for colors only. A stage that is off encodes nothing.
+///
+/// A hard 0/1 mask, as from a drawing tool or a thresholded model, would show as a jagged line over a new
+/// background, so its steps get a 0.8 px Gaussian. A graded mask is left exactly as given. The decision is
+/// made for the whole mask on the GPU: a pixel test alone would also blur the fine strands of a precise matte.
+///
+/// The inward feather fades the edge by up to 24 px. As output alpha it would soften every edge of the cutout
+/// and hide true edge detail, so it only tells the color stages which edge pixels are unsure.
 final class MaskPreparation {
     typealias Borrow = (_ width: Int, _ height: Int, _ format: MTLPixelFormat) throws -> any MTLTexture
 
@@ -22,6 +38,10 @@ final class MaskPreparation {
     private let reconstructPipeline: any MTLComputePipelineState
     private let blendPipeline: any MTLComputePipelineState
     private let minimumPipeline: any MTLComputePipelineState
+    private let antialiasPipeline: any MTLComputePipelineState
+    private let hardStepStatisticsPipeline: any MTLComputePipelineState
+    private let rowMean: MPSImageReduceRowMean
+    private let columnMean: MPSImageReduceColumnMean
     private let temporalSmoothPipeline: any MTLComputePipelineState
 
     init(device: any MTLDevice, library: any MTLLibrary, filters: FilterCache) throws {
@@ -31,11 +51,14 @@ final class MaskPreparation {
         reconstructPipeline = try ComputeDispatch.makePipeline(named: "guidedReconstruct", library: library, device: device)
         blendPipeline = try ComputeDispatch.makePipeline(named: "blendMasks", library: library, device: device)
         minimumPipeline = try ComputeDispatch.makePipeline(named: "minimumMasks", library: library, device: device)
+        antialiasPipeline = try ComputeDispatch.makePipeline(named: "antialiasHardSteps", library: library, device: device)
+        hardStepStatisticsPipeline = try ComputeDispatch.makePipeline(named: "hardStepStatistics", library: library, device: device)
+        rowMean = MPSImageReduceRowMean(device: device)
+        columnMean = MPSImageReduceColumnMean(device: device)
         temporalSmoothPipeline = try ComputeDispatch.makePipeline(named: "temporalSmooth", library: library, device: device)
     }
 
-    /// Returns the prepared mask: `mask` itself when every stage is off, `temporal.destination` for video,
-    /// otherwise a borrowed texture.
+    /// The alpha is `temporal.destination` for video, otherwise a borrowed texture.
     func encode(
         image: any MTLTexture,
         mask: any MTLTexture,
@@ -43,8 +66,8 @@ final class MaskPreparation {
         temporal: TemporalMask? = nil,
         commandBuffer: any MTLCommandBuffer,
         borrow: Borrow
-    ) throws -> any MTLTexture {
-        var current = mask
+    ) throws -> PreparedMasks {
+        var current = try encodeHardStepAntialias(mask: mask, commandBuffer: commandBuffer, borrow: borrow)
         if case .guidedFilter(let radius, let epsilon) = configuration.maskRefinement {
             let plan = GuidedFilterPlan(radius: radius, epsilon: epsilon, width: image.width, height: image.height)
             current = try encodeGuidedFilter(image: image, mask: current, plan: plan, commandBuffer: commandBuffer, borrow: borrow)
@@ -62,11 +85,6 @@ final class MaskPreparation {
             current = feathered
         }
 
-        let inwardWidth = configuration.resolvedInwardFeatherWidth(longSide: max(current.width, current.height))
-        if inwardWidth > 0.0 {
-            current = try encodeInwardFeather(mask: current, width: inwardWidth, commandBuffer: commandBuffer, borrow: borrow)
-        }
-
         if let temporal {
             // The first frame has no history: compared with itself, it passes through unchanged.
             try ComputeDispatch.encode(
@@ -79,7 +97,53 @@ final class MaskPreparation {
             )
             current = temporal.destination
         }
-        return current
+
+        let inwardWidth = configuration.resolvedInwardFeatherWidth(longSide: max(current.width, current.height))
+        guard inwardWidth > 0.0 else { return PreparedMasks(alpha: current, colors: current) }
+        let colors = try encodeInwardFeather(mask: current, width: inwardWidth, commandBuffer: commandBuffer, borrow: borrow)
+        return PreparedMasks(alpha: current, colors: colors)
+    }
+
+    /// Window that finds a hard step: wide enough to cover the reach of the 0.8 px Gaussian on both sides.
+    static let hardStepWindow = 5
+
+    private func encodeHardStepAntialias(
+        mask: any MTLTexture,
+        commandBuffer: any MTLCommandBuffer,
+        borrow: Borrow
+    ) throws -> any MTLTexture {
+        let minimum = try borrow(mask.width, mask.height, .r16Float)
+        let maximum = try borrow(mask.width, mask.height, .r16Float)
+        let smoothed = try borrow(mask.width, mask.height, .r16Float)
+        let output = try borrow(mask.width, mask.height, .r16Float)
+        filters.minimum(size: Self.hardStepWindow).encode(commandBuffer: commandBuffer, sourceTexture: mask, destinationTexture: minimum)
+        filters.maximum(size: Self.hardStepWindow).encode(commandBuffer: commandBuffer, sourceTexture: mask, destinationTexture: maximum)
+        filters.gaussian(sigma: MatteConfiguration.inwardFeatherAntialiasSigma)
+            .encode(commandBuffer: commandBuffer, sourceTexture: mask, destinationTexture: smoothed)
+
+        // Share of graded pixels near the edges, reduced to one pixel. 32-bit floats keep the mean of a large
+        // image exact enough.
+        let statistics = try borrow(mask.width, mask.height, .rg32Float)
+        try ComputeDispatch.encode(
+            hardStepStatisticsPipeline,
+            textures: [mask, minimum, maximum, statistics],
+            width: mask.width,
+            height: mask.height,
+            commandBuffer: commandBuffer
+        )
+        let rowMeans = try borrow(1, mask.height, .rg32Float)
+        let meanStatistics = try borrow(1, 1, .rg32Float)
+        rowMean.encode(commandBuffer: commandBuffer, sourceTexture: statistics, destinationTexture: rowMeans)
+        columnMean.encode(commandBuffer: commandBuffer, sourceTexture: rowMeans, destinationTexture: meanStatistics)
+
+        try ComputeDispatch.encode(
+            antialiasPipeline,
+            textures: [mask, minimum, maximum, smoothed, meanStatistics, output],
+            width: mask.width,
+            height: mask.height,
+            commandBuffer: commandBuffer
+        )
+        return output
     }
 
     /// Antialias, spread the edge with sigma = width / 2, then keep the minimum, so only the inner half of

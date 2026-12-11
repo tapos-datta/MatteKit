@@ -27,15 +27,17 @@ public struct VisionMaskProvider: MaskProvider {
         self.target = target
     }
 
-    /// Vision masks are too opaque at hair edges, so colors come from mask² (100 portraits: less halo than
-    /// exponent 1 on 99). The foreground-subject mask also has stair-stepped, blobby edges, which an inward
-    /// feather hides; the person mask keeps fine strands, which the feather would blur.
+    /// Vision masks are too opaque at hair edges, so Blur-Fusion colors come from mask² (100 portraits: less
+    /// halo than exponent 1 on 99).
+    ///
+    /// MatteKit makes the whole edge here, so the edge tint runs at full strength. On 100 portraits with true
+    /// alpha (PPM-100) it lowers the visible halo clearly, and real subject edge colors change little more. No
+    /// inward feather: the cutout keeps the Vision mask as alpha, and as a mask for colors only the feather
+    /// changed more than twice as many subject edge pixels for a small halo gain.
     public var recommendedConfiguration: MatteConfiguration {
         var configuration = MatteConfiguration.photo
         configuration.colorMaskExponent = 2.0
-        if target == .foregroundSubjects {
-            configuration.edge.inwardFeather = .automatic
-        }
+        configuration.edgeTint = 1.0
         return configuration
     }
 

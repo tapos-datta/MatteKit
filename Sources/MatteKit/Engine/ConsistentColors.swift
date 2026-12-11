@@ -14,18 +14,14 @@ final class ConsistentColors {
     static let trustWindow = 5
 
     private let filters: FilterCache
-    private let pullFromImagePipeline: any MTLComputePipelineState
-    private let pullDownPipeline: any MTLComputePipelineState
-    private let pushUpPipeline: any MTLComputePipelineState
+    private let fill: PullPushFill
     private let trustPipeline: any MTLComputePipelineState
     private let compositePipeline: any MTLComputePipelineState
     private let compositeWithForegroundPipeline: any MTLComputePipelineState
 
-    init(device: any MTLDevice, library: any MTLLibrary, filters: FilterCache) throws {
+    init(device: any MTLDevice, library: any MTLLibrary, filters: FilterCache, fill: PullPushFill) throws {
         self.filters = filters
-        pullFromImagePipeline = try ComputeDispatch.makePipeline(named: "pullFromImage", library: library, device: device)
-        pullDownPipeline = try ComputeDispatch.makePipeline(named: "pullDown", library: library, device: device)
-        pushUpPipeline = try ComputeDispatch.makePipeline(named: "pushUp", library: library, device: device)
+        self.fill = fill
         trustPipeline = try ComputeDispatch.makePipeline(named: "consistentTrust", library: library, device: device)
         compositePipeline = try ComputeDispatch.makePipeline(
             named: "consistentComposite",
@@ -41,22 +37,9 @@ final class ConsistentColors {
         )
     }
 
-    /// Sizes of the pull-push levels below full resolution, from half size down to 1 × 1.
-    static func levelSizes(width: Int, height: Int) -> [(width: Int, height: Int)] {
-        var sizes: [(width: Int, height: Int)] = []
-        var levelWidth = width
-        var levelHeight = height
-        while levelWidth > 1 || levelHeight > 1 {
-            levelWidth = (levelWidth + 1) / 2
-            levelHeight = (levelHeight + 1) / 2
-            sizes.append((levelWidth, levelHeight))
-        }
-        return sizes
-    }
-
     func encode(
         image: any MTLTexture,
-        mask: any MTLTexture,
+        masks: PreparedMasks,
         output: any MTLTexture,
         foreground: (any MTLTexture)?,
         protectsSubject: Bool,
@@ -65,72 +48,24 @@ final class ConsistentColors {
     ) throws {
         let width = image.width
         let height = image.height
+        let mask = masks.colors
 
         let minimumMask = try borrow(width, height, .r16Float)
         let maximumMask = try borrow(width, height, .r16Float)
         filters.minimum(size: Self.seedWindow).encode(commandBuffer: commandBuffer, sourceTexture: mask, destinationTexture: minimumMask)
         filters.maximum(size: Self.seedWindow).encode(commandBuffer: commandBuffer, sourceTexture: mask, destinationTexture: maximumMask)
-
-        // A 1 × 1 image has no level below it; its only pixel is a seed or nothing is filled.
-        let sizes = Self.levelSizes(width: width, height: height)
-        var seeds: [(subject: any MTLTexture, background: any MTLTexture)] = []
-        for (index, size) in sizes.enumerated() {
-            let subject = try borrow(size.width, size.height, .rgba16Float)
-            let background = try borrow(size.width, size.height, .rgba16Float)
-            if index == 0 {
-                try ComputeDispatch.encode(
-                    pullFromImagePipeline,
-                    textures: [image, minimumMask, maximumMask, subject, background],
-                    width: size.width,
-                    height: size.height,
-                    commandBuffer: commandBuffer
-                )
-            } else {
-                try ComputeDispatch.encode(
-                    pullDownPipeline,
-                    textures: [seeds[index - 1].subject, seeds[index - 1].background, subject, background],
-                    width: size.width,
-                    height: size.height,
-                    commandBuffer: commandBuffer
-                )
-            }
-            seeds.append((subject, background))
-        }
-
-        var filled: (subject: any MTLTexture, background: any MTLTexture)?
-        for index in sizes.indices.reversed() {
-            let size = sizes[index]
-            let subject = try borrow(size.width, size.height, .rgba16Float)
-            let background = try borrow(size.width, size.height, .rgba16Float)
-            let coarse = filled ?? seeds[index]
-            try ComputeDispatch.encode(
-                pushUpPipeline,
-                textures: [seeds[index].subject, seeds[index].background, coarse.subject, coarse.background, subject, background],
-                parameter: filled == nil ? 1.0 : 0.0,
-                width: size.width,
-                height: size.height,
-                commandBuffer: commandBuffer
-            )
-            filled = (subject, background)
-        }
-        // Without levels the full-size kernels sample an empty 1 × 1 fill.
-        let fill = try filled ?? {
-            let subject = try borrow(1, 1, .rgba16Float)
-            let background = try borrow(1, 1, .rgba16Float)
-            try ComputeDispatch.encode(
-                pullFromImagePipeline,
-                textures: [image, minimumMask, maximumMask, subject, background],
-                width: 1,
-                height: 1,
-                commandBuffer: commandBuffer
-            )
-            return (subject, background)
-        }()
+        let filled = try fill.encode(
+            image: image,
+            minimumMask: minimumMask,
+            maximumMask: maximumMask,
+            commandBuffer: commandBuffer,
+            borrow: borrow
+        )
 
         let trust = try borrow(width, height, .r16Float)
         try ComputeDispatch.encode(
             trustPipeline,
-            textures: [image, minimumMask, maximumMask, fill.subject, fill.background, trust],
+            textures: [image, minimumMask, maximumMask, filled.subject, filled.background, trust],
             width: width,
             height: height,
             commandBuffer: commandBuffer
@@ -138,7 +73,7 @@ final class ConsistentColors {
         let blurredTrust = try borrow(width, height, .r16Float)
         filters.clampedBox(size: Self.trustWindow).encode(commandBuffer: commandBuffer, sourceTexture: trust, destinationTexture: blurredTrust)
 
-        var textures = [image, mask, minimumMask, maximumMask, fill.subject, fill.background, blurredTrust, output]
+        var textures = [image, mask, minimumMask, maximumMask, filled.subject, filled.background, blurredTrust, output, masks.alpha]
         if let foreground {
             textures.append(foreground)
         }

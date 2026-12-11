@@ -36,10 +36,17 @@ struct SettingsSections: View {
                     format: { $0.formatted(.number.precision(.fractionLength(1))) }
                 )
             }
+            ValueSlider(
+                title: "Edge tint",
+                value: $settings.edgeTint,
+                range: DemoSettings.edgeTintRange,
+                step: 0.05,
+                format: { $0.formatted(.number.precision(.fractionLength(2))) }
+            )
         } header: {
             Text("Color")
         } footer: {
-            Text(settings.colorMethod.footer)
+            Text(settings.colorMethod.footer + " Edge tint gives the edge the hue of the nearby subject and removes background hue.")
         }
 
         Section("Edge") {

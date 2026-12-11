@@ -83,22 +83,23 @@ kernel void fuseAndPack(texture2d<float, access::read> image [[texture(0)]],
 }
 
 // Finishes the second pass and writes the premultiplied cutout that Core Image expects. Colors come from the
-// exponent alpha; the cutout keeps the mask itself as alpha.
+// exponent alpha of the color mask; the cutout takes its alpha from `alpha`.
 kernel void fuseAndComposite(texture2d<float, access::read> image [[texture(0)]],
                              texture2d<float, access::read> mask [[texture(1)]],
                              texture2d<float, access::read> blurredForeground [[texture(2)]],
                              texture2d<float, access::read> blurredBackground [[texture(3)]],
                              texture2d<float, access::write> output [[texture(4)]],
-                             texture2d<float, access::write> foreground [[texture(5), function_constant(writesForeground)]],
+                             texture2d<float, access::read> alphaMask [[texture(5)]],
+                             texture2d<float, access::write> foreground [[texture(6), function_constant(writesForeground)]],
                              constant float &exponent [[buffer(0)]],
                              uint2 position [[thread_position_in_grid]]) {
     if (position.x >= image.get_width() || position.y >= image.get_height()) {
         return;
     }
     float3 color = image.read(position).rgb;
-    float alpha = saturate(mask.read(position).r);
+    float alpha = saturate(alphaMask.read(position).r);
     ForegroundEstimate estimate = estimateForeground(color,
-                                                     colorAlpha(alpha, exponent),
+                                                     colorAlpha(saturate(mask.read(position).r), exponent),
                                                      blurredForeground.read(position),
                                                      blurredBackground.read(position));
     output.write(float4(estimate.foreground * alpha, alpha), position);
@@ -244,6 +245,44 @@ kernel void blendMasks(texture2d<float, access::read> lower [[texture(0)]],
         return;
     }
     float value = mix(lower.read(position).r, upper.read(position).r, fraction);
+    output.write(float4(value, 0.0f, 0.0f, 1.0f), position);
+}
+
+// Hard-step antialias. A mask is hard when almost no pixel near its edges is graded, as from a drawing tool or
+// a thresholded model; its steps would show as a jagged line over a new background. A graded mask, such as the
+// upscaled ramp of a Vision mask or a matte with fine strands, has many graded pixels there and stays as given.
+
+// Near an edge: the 5 × 5 window spans at least half of 0...1. r = graded and near an edge, g = near an edge.
+kernel void hardStepStatistics(texture2d<float, access::read> mask [[texture(0)]],
+                               texture2d<float, access::read> minimum [[texture(1)]],
+                               texture2d<float, access::read> maximum [[texture(2)]],
+                               texture2d<float, access::write> statistics [[texture(3)]],
+                               uint2 position [[thread_position_in_grid]]) {
+    if (position.x >= statistics.get_width() || position.y >= statistics.get_height()) {
+        return;
+    }
+    float value = mask.read(position).r;
+    float nearEdge = maximum.read(position).r - minimum.read(position).r >= 0.5f ? 1.0f : 0.0f;
+    float graded = value > 0.1f && value < 0.9f ? 1.0f : 0.0f;
+    statistics.write(float4(graded * nearEdge, nearEdge, 0.0f, 1.0f), position);
+}
+
+// Replaces the mask by its smoothed version at hard steps, scaled by how hard the whole mask is: a share of
+// graded edge pixels below 10 % counts as hard, above 25 % as graded.
+kernel void antialiasHardSteps(texture2d<float, access::read> mask [[texture(0)]],
+                               texture2d<float, access::read> minimum [[texture(1)]],
+                               texture2d<float, access::read> maximum [[texture(2)]],
+                               texture2d<float, access::read> smoothed [[texture(3)]],
+                               texture2d<float, access::read> meanStatistics [[texture(4)]],
+                               texture2d<float, access::write> output [[texture(5)]],
+                               uint2 position [[thread_position_in_grid]]) {
+    if (position.x >= output.get_width() || position.y >= output.get_height()) {
+        return;
+    }
+    float2 means = meanStatistics.read(uint2(0, 0)).rg;
+    float hardness = means.g > 0.0f ? 1.0f - smoothstep(0.1f, 0.25f, means.r / means.g) : 0.0f;
+    float range = maximum.read(position).r - minimum.read(position).r;
+    float value = mix(mask.read(position).r, smoothed.read(position).r, hardness * smoothstep(0.6f, 0.9f, range));
     output.write(float4(value, 0.0f, 0.0f, 1.0f), position);
 }
 
@@ -427,7 +466,8 @@ kernel void consistentTrust(texture2d<float, access::read> image [[texture(0)]],
 
 // Writes the premultiplied cutout. The trust is box-blurred, so one noisy pixel cannot flip between the
 // estimate and the photo color. The step from the photo color is scaled back as a whole, never clipped per
-// channel, so the hue stays. Sure subject keeps its photo color; alpha is the mask.
+// channel, so the hue stays. Sure subject keeps its photo color. Colors use the color mask; the cutout takes
+// its alpha from `alphaMask`.
 kernel void consistentComposite(texture2d<float, access::read> image [[texture(0)]],
                                 texture2d<float, access::read> mask [[texture(1)]],
                                 texture2d<float, access::read> minimumMask [[texture(2)]],
@@ -436,20 +476,22 @@ kernel void consistentComposite(texture2d<float, access::read> image [[texture(0
                                 texture2d<float, access::read> filledBackground [[texture(5)]],
                                 texture2d<float, access::read> blurredTrust [[texture(6)]],
                                 texture2d<float, access::write> output [[texture(7)]],
-                                texture2d<float, access::write> foreground [[texture(8), function_constant(writesForeground)]],
+                                texture2d<float, access::read> alphaMask [[texture(8)]],
+                                texture2d<float, access::write> foreground [[texture(9), function_constant(writesForeground)]],
                                 constant float &protectsSubject [[buffer(0)]],
                                 uint2 position [[thread_position_in_grid]]) {
     if (position.x >= image.get_width() || position.y >= image.get_height()) {
         return;
     }
     float3 color = image.read(position).rgb;
-    float alpha = saturate(mask.read(position).r);
+    float maskValue = saturate(mask.read(position).r);
+    float alpha = saturate(alphaMask.read(position).r);
     float3 result = color;
     if (minimumMask.read(position).r < kSureSubject) {
         ConsistentTerms terms = consistentTerms(image, minimumMask, maximumMask, filledSubject, filledBackground, position);
         float coverage = terms.photoCoverage;
-        if (protectsSubject > 0.5f && alpha < kSureSubject) {
-            coverage = max(coverage, alpha);
+        if (protectsSubject > 0.5f && maskValue < kSureSubject) {
+            coverage = max(coverage, maskValue);
         }
         float3 estimate = terms.subject
             + coverage * (color - coverage * terms.subject - (1.0f - coverage) * terms.background);
@@ -466,6 +508,112 @@ kernel void consistentComposite(texture2d<float, access::read> image [[texture(0
         }
         scale = max(scale, 0.0f);
         result = mix(color, color + step * scale, saturate(blurredTrust.read(position).r));
+    }
+    output.write(float4(result * alpha, alpha), position);
+    if (writesForeground) {
+        foreground.write(float4(result, 1.0f), position);
+    }
+}
+
+// MARK: - Edge tint
+// Gives the edge band the hue of the nearest core color, while each pixel keeps its brightness. The core is
+// the surely-opaque color mask eroded by the band, so blended pixels that a too-wide mask calls opaque are
+// outside it and lose the background hue too.
+
+// Relative luminance of linear Display P3.
+constant float3 kLuminance = float3(0.2289746f, 0.6917385f, 0.0792869f);
+// Stands in for "no core pixel" in the luminance limit; above any linear color value.
+constant float kNoCore = 1000.0f;
+
+// The negative core luminance, so a minimum filter gives the brightest core pixel nearby, and the core as 0
+// or 1, for the weight.
+kernel void edgeTintSeeds(texture2d<float, access::read> image [[texture(0)]],
+                          texture2d<float, access::read> coreMask [[texture(1)]],
+                          texture2d<float, access::write> negativeLuminance [[texture(2)]],
+                          texture2d<float, access::write> core [[texture(3)]],
+                          uint2 position [[thread_position_in_grid]]) {
+    if (position.x >= image.get_width() || position.y >= image.get_height()) {
+        return;
+    }
+    bool isCore = coreMask.read(position).r >= kSureSubject;
+    float luminance = dot(image.read(position).rgb, kLuminance);
+    negativeLuminance.write(float4(isCore ? -luminance : kNoCore, 0.0f, 0.0f, 1.0f), position);
+    core.write(float4(isCore ? 1.0f : 0.0f, 0.0f, 0.0f, 1.0f), position);
+}
+
+// 1 where the photo pixel is a mix of the core color and the nearest clear background color, or where the two
+// are too close to tell; toward 0 for subject that is no such mix, such as a dark shirt next to skin. Same
+// test as consistent colors.
+kernel void edgeTintGate(texture2d<float, access::read> image [[texture(0)]],
+                         texture2d<float, access::read> coreMask [[texture(1)]],
+                         texture2d<float, access::read> clearMask [[texture(2)]],
+                         texture2d<float, access::read> filledCore [[texture(3)]],
+                         texture2d<float, access::read> filledClear [[texture(4)]],
+                         texture2d<float, access::write> gate [[texture(5)]],
+                         uint2 position [[thread_position_in_grid]]) {
+    uint2 size = uint2(image.get_width(), image.get_height());
+    if (position.x >= size.x || position.y >= size.y) {
+        return;
+    }
+    Seeds seeds = seedsAt(image, coreMask, clearMask, position);
+    float4 core = fillWith(seeds.subject, coarseSample(filledCore, position, size));
+    float4 clear = fillWith(seeds.background, coarseSample(filledClear, position, size));
+    float value = 1.0f;
+    if (core.a > 0.0f && clear.a > 0.0f) {
+        float3 color = image.read(position).rgb;
+        float3 axis = core.rgb - clear.rgb;
+        float axisLength = max(dot(axis, axis), 1e-8f);
+        float coverage = saturate(dot(color - clear.rgb, axis) / axisLength);
+        float3 offLine = color - (coverage * core.rgb + (1.0f - coverage) * clear.rgb);
+        float fit = 1.0f - smoothstep(kFitLow, kFitHigh, dot(offLine, offLine) / axisLength);
+        value = 1.0f - smoothstep(kSeparationLow, kSeparationHigh, dot(axis, axis)) * (1.0f - fit);
+    }
+    gate.write(float4(value, 0.0f, 0.0f, 1.0f), position);
+}
+
+// The weight is 0 deep in the core and rises to `strength` at and beyond the core boundary, times the
+// blurred gate. The target brightness is the pixel's own, but never above the brightest core pixel nearby: a
+// blend with a light background must not make the edge brighter than the subject next to it. A darker pixel
+// keeps its brightness; lifting it would paint dark subject parts in the core color.
+kernel void edgeTintComposite(texture2d<float, access::read> image [[texture(0)]],
+                              texture2d<float, access::read> alphaMask [[texture(1)]],
+                              texture2d<float, access::read> coreMask [[texture(2)]],
+                              texture2d<float, access::read> filledCore [[texture(3)]],
+                              texture2d<float, access::read> brightestCore [[texture(4)]],
+                              texture2d<float, access::read> blurredCore [[texture(5)]],
+                              texture2d<float, access::read> blurredGate [[texture(6)]],
+                              texture2d<float, access::read> colors [[texture(7)]],
+                              texture2d<float, access::write> output [[texture(8)]],
+                              texture2d<float, access::write> foreground [[texture(9), function_constant(writesForeground)]],
+                              constant float &strength [[buffer(0)]],
+                              uint2 position [[thread_position_in_grid]]) {
+    uint2 size = uint2(image.get_width(), image.get_height());
+    if (position.x >= size.x || position.y >= size.y) {
+        return;
+    }
+    float3 color = colors.read(position).rgb;
+    float alpha = saturate(alphaMask.read(position).r);
+    float weight = strength * (1.0f - saturate(blurredCore.read(position).r)) * saturate(blurredGate.read(position).r);
+    float3 result = color;
+    if (weight > 0.0f) {
+        float seedWeight = coreMask.read(position).r >= kSureSubject ? 1.0f : 0.0f;
+        float4 core = fillWith(float4(image.read(position).rgb * seedWeight, seedWeight), coarseSample(filledCore, position, size));
+        float coreLuminance = dot(core.rgb, kLuminance);
+        if (core.a > 0.0f && coreLuminance > 1e-4f) {
+            float target = dot(color, kLuminance);
+            float negativeBrightest = brightestCore.read(position).r;
+            if (negativeBrightest < kNoCore) {
+                target = min(target, -negativeBrightest);
+            }
+            float3 tinted = core.rgb * (target / coreLuminance);
+            // Scaled down as a whole, so the hue stays; extended-range input keeps its own peak.
+            float peak = max(tinted.r, max(tinted.g, tinted.b));
+            float limit = max(1.0f, max(color.r, max(color.g, color.b)));
+            if (peak > limit) {
+                tinted *= limit / peak;
+            }
+            result = mix(color, tinted, weight);
+        }
     }
     output.write(float4(result * alpha, alpha), position);
     if (writesForeground) {
