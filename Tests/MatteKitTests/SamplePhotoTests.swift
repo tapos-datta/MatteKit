@@ -56,6 +56,7 @@ struct SamplePhotoTests {
         let mask = try await VisionMaskProvider(target: .person(quality: .accurate)).mask(for: scaled)
 
         var configuration = MatteConfiguration.photo
+        configuration.colorEstimation = .blurFusion
         configuration.outputsForeground = true
         let linear = try await processor.refine(image: scaled, mask: mask, configuration: configuration)
         configuration.colorMaskExponent = 2.0

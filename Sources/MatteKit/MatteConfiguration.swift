@@ -63,15 +63,42 @@ public struct EdgeAdjustment: Sendable, Equatable {
     public static let none = EdgeAdjustment()
 }
 
+/// How the foreground color of edge pixels is estimated.
+public enum ColorEstimation: Sendable, Equatable {
+    /// Changes an edge color only where the photo shows background mixed into it.
+    ///
+    /// The nearest surely-opaque and surely-clear pixels give a local subject color S and background color B.
+    /// The position of each edge pixel between B and S tells how much subject it holds, independent of the
+    /// mask, so a mask that is too thin or unsure does not make the color estimate remove background that is
+    /// not there. A pixel that is not a mix of S and B keeps its color: it is subject that S does not
+    /// represent, such as a dark shirt next to bright skin.
+    ///
+    /// - Parameter protectsSubject: Where the mask is soft, a pixel never counts as more background than the
+    ///   mask says. This keeps real subject colors where the photo is ambiguous, and removes a little less halo.
+    case consistent(protectsSubject: Bool = true)
+
+    /// Two-pass Blur-Fusion (Forte and Pitié, ICIP 2021) driven by the mask alpha, as in MatteKit 0.3.
+    ///
+    /// It uses `largeBlurSize`, `smallBlurSize`, `largePassScale` and `colorMaskExponent`. Where the mask
+    /// alpha is below the true coverage it removes background that is not there, which can turn edges dark
+    /// or fill them with nearby subject colors.
+    case blurFusion
+}
+
 /// Settings for one refinement. Photo and video use the same pipeline and differ only in these values.
 public struct MatteConfiguration: Sendable, Equatable {
+    /// Foreground color estimation. The default is `.consistent()`.
+    public var colorEstimation: ColorEstimation
+
     /// Kernel of the large pass, which estimates the smooth background color around each edge.
+    /// Used by `.blurFusion` only.
     public var largeBlurSize: BlurSize
 
     /// Kernel of the small pass, which sharpens the foreground color estimate. Odd, at least 3.
+    /// Used by `.blurFusion` only.
     public var smallBlurSize: Int
 
-    /// Resolution scale of the large pass, from 0.25 to 1.0.
+    /// Resolution scale of the large pass, from 0.25 to 1.0. Used by `.blurFusion` only.
     ///
     /// The large pass estimates low-frequency colors, so a value below 1.0 saves time with a small quality loss.
     public var largePassScale: Float
@@ -83,6 +110,7 @@ public struct MatteConfiguration: Sendable, Equatable {
     public var edge: EdgeAdjustment
 
     /// Exponent applied to the mask for color estimation only, from 1.0 to 4.0. The output alpha stays the mask.
+    /// Used by `.blurFusion` only.
     ///
     /// Above 1.0, semi-transparent pixels take more of their color from the nearby subject and less from the
     /// observed pixel, which removes more background halo from masks whose soft band is too wide. 2.0 matches
@@ -104,6 +132,7 @@ public struct MatteConfiguration: Sendable, Equatable {
     public var temporalSmoothing: Float
 
     public init(
+        colorEstimation: ColorEstimation = .consistent(),
         largeBlurSize: BlurSize = .automatic,
         smallBlurSize: Int = 7,
         largePassScale: Float = 1.0,
@@ -114,6 +143,7 @@ public struct MatteConfiguration: Sendable, Equatable {
         alphaFormat: AlphaFormat = .straight,
         temporalSmoothing: Float = 0.0
     ) {
+        self.colorEstimation = colorEstimation
         self.largeBlurSize = largeBlurSize
         self.smallBlurSize = smallBlurSize
         self.largePassScale = largePassScale

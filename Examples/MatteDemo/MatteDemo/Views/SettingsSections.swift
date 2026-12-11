@@ -20,14 +20,26 @@ struct SettingsSections: View {
             }
         }
 
-        Section("Color") {
-            ValueSlider(
-                title: "Color exponent",
-                value: $settings.colorExponent,
-                range: DemoSettings.colorExponentRange,
-                step: 0.1,
-                format: { $0.formatted(.number.precision(.fractionLength(1))) }
-            )
+        Section {
+            Picker("Color method", selection: $settings.colorMethod) {
+                ForEach(DemoSettings.ColorMethod.allCases) { method in
+                    Text(method.title).tag(method)
+                }
+            }
+            .pickerStyle(.segmented)
+            if settings.colorMethod == .blurFusion {
+                ValueSlider(
+                    title: "Color exponent",
+                    value: $settings.colorExponent,
+                    range: DemoSettings.colorExponentRange,
+                    step: 0.1,
+                    format: { $0.formatted(.number.precision(.fractionLength(1))) }
+                )
+            }
+        } header: {
+            Text("Color")
+        } footer: {
+            Text(settings.colorMethod.footer)
         }
 
         Section("Edge") {
@@ -82,17 +94,19 @@ struct SettingsSections: View {
             Text("For rough or low-resolution masks. It can harm a precise mask.")
         }
 
-        Section {
-            Picker("Large-pass scale", selection: $settings.largePassScale) {
-                ForEach(DemoSettings.LargePassScale.allCases) { scale in
-                    Text(scale.title).tag(scale)
+        if settings.colorMethod == .blurFusion {
+            Section {
+                Picker("Large-pass scale", selection: $settings.largePassScale) {
+                    ForEach(DemoSettings.LargePassScale.allCases) { scale in
+                        Text(scale.title).tag(scale)
+                    }
                 }
+                .pickerStyle(.segmented)
+            } header: {
+                Text("Speed")
+            } footer: {
+                Text("The large pass estimates smooth background colors, so a lower scale saves time with little loss.")
             }
-            .pickerStyle(.segmented)
-        } header: {
-            Text("Speed")
-        } footer: {
-            Text("The large pass estimates smooth background colors, so a lower scale saves time with little loss.")
         }
 
         Section {
@@ -153,5 +167,18 @@ struct SettingsSheet: View {
     @Previewable @State var settings = DemoSettings(configuration: MaskSource.visionForeground.recommendedConfiguration)
     Form {
         SettingsSections(settings: $settings, onReset: {})
+    }
+}
+
+private extension DemoSettings.ColorMethod {
+    var footer: String {
+        switch self {
+        case .consistent:
+            "Changes an edge color only where the photo shows background in it, never more than a soft mask allows."
+        case .consistentPhoto:
+            "Follows the photo alone: removes more halo, and may touch subject colors where the photo is ambiguous."
+        case .blurFusion:
+            "The 0.3 method, driven by the mask alpha. A mask that is too thin can turn edges dark."
+        }
     }
 }

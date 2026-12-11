@@ -41,11 +41,15 @@ let usage = """
       --mask-output <path>       Also write the final mask as PNG.
 
     Foreground estimation:
-      --large-blur <auto|px>     Kernel of the large pass. Default: auto.
-      --small-blur <px>          Kernel of the small pass. Default: 7.
+      --colors <method>          consistent (default): change an edge color only where the photo shows
+                                 background in it, and never more than the mask allows where it is soft.
+                                 consistent-photo: follow the photo alone; removes more halo.
+                                 blur-fusion: the 0.3 method, driven by the mask alpha.
+      --large-blur <auto|px>     blur-fusion: kernel of the large pass. Default: auto.
+      --small-blur <px>          blur-fusion: kernel of the small pass. Default: 7.
       --large-pass-scale <0.25-1.0>
-                                 Resolution scale of the large pass. Default: 1.0.
-      --color-exponent <1-4>     Mask exponent for color estimation only. 2 removes more halo.
+                                 blur-fusion: resolution scale of the large pass. Default: 1.0.
+      --color-exponent <1-4>     blur-fusion: mask exponent for color estimation only. 2 removes more halo.
                                  Default: 2 for Vision masks, 1 with --mask.
 
       -h, --help                 Show this help.
@@ -129,6 +133,13 @@ func parseOptions(_ arguments: [String]) throws -> CommandLineOptions? {
             configuration.smallBlurSize = pixels
         case "--large-pass-scale":
             configuration.largePassScale = try nextNumber(for: argument, in: 0.25...1.0)
+        case "--colors":
+            switch try nextValue(for: argument) {
+            case "consistent": configuration.colorEstimation = .consistent(protectsSubject: true)
+            case "consistent-photo": configuration.colorEstimation = .consistent(protectsSubject: false)
+            case "blur-fusion": configuration.colorEstimation = .blurFusion
+            default: throw CommandLineError(description: "--colors must be consistent, consistent-photo or blur-fusion.")
+            }
         case "--color-exponent":
             colorExponent = try nextNumber(for: argument, in: 1.0...4.0)
         case "--inward-feather":

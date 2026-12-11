@@ -7,6 +7,7 @@ final class FilterCache {
 
     private let device: any MTLDevice
     private var boxFilters: [Int: MPSImageBox] = [:]
+    private var clampedBoxFilters: [Int: MPSImageBox] = [:]
     private var minimumFilters: [Int: MPSImageAreaMin] = [:]
     private var maximumFilters: [Int: MPSImageAreaMax] = [:]
     private var gaussianFilters: [UInt32: MPSImageGaussianBlur] = [:]
@@ -25,6 +26,17 @@ final class FilterCache {
         let filter = MPSImageBox(device: device, kernelWidth: size, kernelHeight: size)
         filter.edgeMode = .zero
         boxFilters[size] = filter
+        return filter
+    }
+
+    /// Box filter that repeats the border pixels, for maps that are averaged without a weight.
+    func clampedBox(size: Int) -> MPSImageBox {
+        if let filter = clampedBoxFilters[size] {
+            return filter
+        }
+        let filter = MPSImageBox(device: device, kernelWidth: size, kernelHeight: size)
+        filter.edgeMode = .clamp
+        clampedBoxFilters[size] = filter
         return filter
     }
 
@@ -88,6 +100,14 @@ enum ComputeDispatch {
             threadsPerThreadgroup: MTLSize(width: threadWidth, height: threadHeight, depth: 1)
         )
         encoder.endEncoding()
+    }
+
+    /// Function constants that choose whether a composite kernel also writes the foreground with alpha 1.
+    static func foregroundConstants(writesForeground: Bool) -> MTLFunctionConstantValues {
+        let constants = MTLFunctionConstantValues()
+        var value = writesForeground
+        constants.setConstantValue(&value, type: .bool, index: 0)
+        return constants
     }
 
     static func makePipeline(

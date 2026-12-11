@@ -42,20 +42,26 @@ final class TexturePool {
         return texture
     }
 
-    /// Returns the textures of one refinement and releases pooled textures of every other size and format.
+    /// Returns the textures of one refinement and keeps only what that refinement used: for each size and
+    /// format, as many textures as it returned, and none of the other sizes and formats.
     ///
     /// A pool that kept every size would hold the textures of each image size and large-pass scale ever used,
-    /// which for a 24 MP photo adds hundreds of megabytes per extra size. Refinements of one size, such as
-    /// video frames, still allocate nothing new. Concurrent refinements of different sizes only lose reuse:
-    /// textures that are checked out are never touched here.
+    /// which for a 24 MP photo adds hundreds of megabytes per extra size. The count matters too: after a
+    /// refinement that needs five full-size textures, one that needs a single texture of that size would
+    /// otherwise keep all five. Refinements with the same settings, such as video frames, still allocate
+    /// nothing new. Concurrent refinements only lose reuse: textures that are checked out are never touched here.
     func checkIn(_ textures: [any MTLTexture]) {
-        var returnedKeys = Set<Key>()
+        var returnedCounts: [Key: Int] = [:]
         for texture in textures {
             let key = Key(width: texture.width, height: texture.height, pixelFormat: texture.pixelFormat.rawValue)
             availableTextures[key, default: []].append(texture)
-            returnedKeys.insert(key)
+            returnedCounts[key, default: 0] += 1
         }
-        availableTextures = availableTextures.filter { returnedKeys.contains($0.key) }
+        var kept: [Key: [any MTLTexture]] = [:]
+        for (key, count) in returnedCounts {
+            kept[key] = Array(availableTextures[key, default: []].suffix(count))
+        }
+        availableTextures = kept
     }
 
     func purge() {
