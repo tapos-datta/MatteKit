@@ -32,8 +32,8 @@ let usage = """
       --guided-epsilon <value>   Guided filter regularization. Default: 0.0001. Turns the filter on.
       --edge-shift <px>          Move the mask boundary, -16 to 16. Negative shrinks.
       --feather <px>             Soften the mask boundary (Gaussian sigma), 0 to 32.
-      --inward-feather <auto|px> Fade the boundary inward only, 0 to 32 (0 = off).
-                                 Default: auto for the Vision foreground mask, off otherwise.
+      --inward-feather <auto|px> Mark a band inside the boundary as unsure for colors, 0 to 32. The alpha
+                                 keeps the mask. Default: 0 (off).
 
     Output:
       -o, --output <path>        Output PNG path.
@@ -45,6 +45,9 @@ let usage = """
                                  background in it, and never more than the mask allows where it is soft.
                                  consistent-photo: follow the photo alone; removes more halo.
                                  blur-fusion: the 0.3 method, driven by the mask alpha.
+      --edge-tint <0-1>          Give the edge band the hue of the nearby subject, keeping its brightness.
+                                 Removes background hue at the edge. 0 = off.
+                                 Default: 1 for Vision masks, 0.5 with --mask.
       --large-blur <auto|px>     blur-fusion: kernel of the large pass. Default: auto.
       --small-blur <px>          blur-fusion: kernel of the small pass. Default: 7.
       --large-pass-scale <0.25-1.0>
@@ -68,6 +71,7 @@ func parseOptions(_ arguments: [String]) throws -> CommandLineOptions? {
     var guidedEpsilon: Float?
     // Explicit values for the settings whose default depends on the mask source.
     var colorExponent: Float?
+    var edgeTint: Float?
     var inwardFeather: FeatherWidth??
 
     var index = 0
@@ -140,6 +144,8 @@ func parseOptions(_ arguments: [String]) throws -> CommandLineOptions? {
             case "blur-fusion": configuration.colorEstimation = .blurFusion
             default: throw CommandLineError(description: "--colors must be consistent, consistent-photo or blur-fusion.")
             }
+        case "--edge-tint":
+            edgeTint = try nextNumber(for: argument, in: 0.0...1.0)
         case "--color-exponent":
             colorExponent = try nextNumber(for: argument, in: 1.0...4.0)
         case "--inward-feather":
@@ -173,6 +179,10 @@ func parseOptions(_ arguments: [String]) throws -> CommandLineOptions? {
         let recommended = VisionMaskProvider(target: visionTarget).recommendedConfiguration
         configuration.colorMaskExponent = recommended.colorMaskExponent
         configuration.edge.inwardFeather = recommended.edge.inwardFeather
+        configuration.edgeTint = recommended.edgeTint
+    }
+    if let edgeTint {
+        configuration.edgeTint = edgeTint
     }
     if let colorExponent {
         configuration.colorMaskExponent = colorExponent

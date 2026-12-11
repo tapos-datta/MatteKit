@@ -10,8 +10,10 @@ struct BlurFusionAccuracyTests {
         let scene = SceneFactory.subjectWithStrands(width: width, height: height, background: .smoothTexture)
         let composite = scene.composite
         let processor = try MatteProcessor()
+        // The reference covers the color estimation alone.
         let configuration = MatteConfiguration(
             colorEstimation: .blurFusion,
+            edgeTint: 0.0,
             largeBlurSize: .pixels(largeKernel),
             smallBlurSize: 7,
             largePassScale: 1.0,

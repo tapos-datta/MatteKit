@@ -72,7 +72,7 @@ struct SamplePhotoTests {
         #expect(squaredScore < linearScore)
     }
 
-    /// The Vision foreground-subject defaults (inward feather + exponent 2) leave less visible background
+    /// The Vision foreground-subject defaults (full edge tint) leave less visible background
     /// color at the edge than `.photo` with the same mask.
     @Test(arguments: TestEnvironment.samplePhotoPaths)
     func visionForegroundDefaultsReduceVisibleHalo(path: String) async throws {

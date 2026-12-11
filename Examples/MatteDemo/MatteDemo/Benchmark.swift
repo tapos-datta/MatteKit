@@ -111,11 +111,15 @@ enum Benchmark {
     static let colorExponents: [Float] = [1.0, 2.0]
     static let largePassScales: [DemoSettings.LargePassScale] = [.full, .half, .quarter]
 
-    /// Memory that one run can add, in bytes per image pixel, measured with MatteKit at 24.5 MP. The first run
-    /// of a benchmark fills the texture pool. A later run adds its output texture, and the first run of a case
-    /// also adds the textures of a new large-pass scale; 25 bytes covers both.
-    static let firstRunBytesPerPixel: UInt64 = 85
-    static let laterRunBytesPerPixel: UInt64 = 25
+    /// Memory that one run can add, in bytes per image pixel, at 24.5 MP. The first run of a benchmark fills the
+    /// texture pool. A later run adds its output texture, and the first run of a case also adds the textures
+    /// that the pool does not hold yet: the switch from consistent colors to Blur-Fusion adds the most.
+    ///
+    /// Blur-Fusion without the edge tint took 85 bytes on an iPhone. The other values are scaled from it by
+    /// the process footprint on a Mac with the same image: the first case, consistent colors with the edge
+    /// tint, takes 1.02 times that run, and the switch to Blur-Fusion adds 0.41 times it. Both are rounded up.
+    static let firstRunBytesPerPixel: UInt64 = 90
+    static let laterRunBytesPerPixel: UInt64 = 35
 
     /// The consistent methods, which have no exponent or scale.
     static let consistentMethods: [DemoSettings.ColorMethod] = [.consistent, .consistentPhoto]

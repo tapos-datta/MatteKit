@@ -9,8 +9,10 @@ struct ConsistentColorsTests {
     func matchesCPUReference(width: Int, height: Int, background: BackgroundKind, protectsSubject: Bool) async throws {
         let scene = SceneFactory.subjectWithStrands(width: width, height: height, background: background)
         let composite = scene.composite
+        // The reference covers the color estimation alone.
         var configuration = MatteConfiguration.photo
         configuration.colorEstimation = .consistent(protectsSubject: protectsSubject)
+        configuration.edgeTint = 0.0
         let result = try await MatteProcessor().refine(
             image: SceneFactory.makeImage(composite, width: width, height: height),
             mask: SceneFactory.makeMask(scene.alpha, width: width, height: height),
@@ -94,9 +96,9 @@ struct ConsistentColorsTests {
     }
 
     @Test func levelSizesHalveDownToOnePixel() {
-        let sizes = ConsistentColors.levelSizes(width: 5, height: 3).map { [$0.width, $0.height] }
+        let sizes = PullPushFill.levelSizes(width: 5, height: 3).map { [$0.width, $0.height] }
         #expect(sizes == [[3, 2], [2, 1], [1, 1]])
-        #expect(ConsistentColors.levelSizes(width: 1, height: 1).isEmpty)
+        #expect(PullPushFill.levelSizes(width: 1, height: 1).isEmpty)
     }
 
     // MARK: - Helpers
@@ -125,10 +127,12 @@ struct ConsistentColorsTests {
         )
     }
 
-    /// Straight foreground colors of a refinement, read from `MatteResult.foreground`.
+    /// Straight foreground colors of a refinement, read from `MatteResult.foreground`. The edge tint is off, so
+    /// the colors are those of the color estimation alone.
     private static func foregroundColors(scene: SyntheticScene, mask: [Float], estimation: ColorEstimation) async throws -> [SIMD3<Float>] {
         var configuration = MatteConfiguration.photo
         configuration.colorEstimation = estimation
+        configuration.edgeTint = 0.0
         configuration.outputsForeground = true
         let result = try await MatteProcessor().refine(
             image: SceneFactory.makeImage(scene.composite, width: scene.width, height: scene.height),

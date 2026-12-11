@@ -45,12 +45,13 @@ public struct EdgeAdjustment: Sendable, Equatable {
     /// Gaussian softening of the boundary, as sigma in pixels, from 0 to 32.
     public var feather: Float
 
-    /// Fade toward the inside of the boundary only, applied after `feather`. `nil` turns it off.
+    /// Fade toward the inside of the boundary, for the color stages only. `nil` turns it off.
     ///
     /// The mask is smoothed with a 0.8 px Gaussian, which turns the stair-stepped edges of segmentation
     /// masks into a short antialiased ramp. A Gaussian with sigma = width / 2 then spreads the edge both
     /// ways, and the minimum with the smoothed mask keeps only its inner half, so the subject never grows.
-    /// It hides rough segmentation edges and their background halo, at the cost of fading true soft hair.
+    /// The color estimation and the edge tint treat the faded band as unsure; the output alpha keeps the mask
+    /// as it is after `shift` and `feather`.
     public var inwardFeather: FeatherWidth?
 
     public init(shift: Float = 0.0, feather: Float = 0.0, inwardFeather: FeatherWidth? = nil) {
@@ -89,6 +90,17 @@ public enum ColorEstimation: Sendable, Equatable {
 public struct MatteConfiguration: Sendable, Equatable {
     /// Foreground color estimation. The default is `.consistent()`.
     public var colorEstimation: ColorEstimation
+
+    /// How strongly the edge band takes the hue of the nearby subject, from 0 (off) to 1. The default is 0.5.
+    ///
+    /// Runs after `colorEstimation`. The core is the surely-opaque part of the mask, eroded by a band of about
+    /// 4 px at a short side of 1080 px. Pixels from the core boundary outward take the hue of the nearest core
+    /// color and keep their brightness, limited to the brightness range of the core pixels nearby. This removes
+    /// background hue that the color estimation keeps: blends that a too-wide mask calls opaque, and pixels
+    /// whose mix it cannot measure. A real edge color that differs from the subject next to it, such as a
+    /// white collar or a light strand in dark hair, takes some of that subject's hue. The alpha is not changed,
+    /// so background that a too-wide mask shows as opaque stays visible.
+    public var edgeTint: Float
 
     /// Kernel of the large pass, which estimates the smooth background color around each edge.
     /// Used by `.blurFusion` only.
@@ -133,6 +145,7 @@ public struct MatteConfiguration: Sendable, Equatable {
 
     public init(
         colorEstimation: ColorEstimation = .consistent(),
+        edgeTint: Float = 0.5,
         largeBlurSize: BlurSize = .automatic,
         smallBlurSize: Int = 7,
         largePassScale: Float = 1.0,
@@ -144,6 +157,7 @@ public struct MatteConfiguration: Sendable, Equatable {
         temporalSmoothing: Float = 0.0
     ) {
         self.colorEstimation = colorEstimation
+        self.edgeTint = edgeTint
         self.largeBlurSize = largeBlurSize
         self.smallBlurSize = smallBlurSize
         self.largePassScale = largePassScale
@@ -217,6 +231,22 @@ extension MatteConfiguration {
     var resolvedColorMaskExponent: Float {
         guard colorMaskExponent.isFinite else { return 1.0 }
         return min(max(colorMaskExponent, Self.colorMaskExponentRange.lowerBound), Self.colorMaskExponentRange.upperBound)
+    }
+
+    static let edgeTintRange: ClosedRange<Float> = 0.0...1.0
+    /// Band of the edge tint: 4 px at a short side of 1080 px, where the measurements were made. Blends widen
+    /// with the image size.
+    static let edgeTintReferenceBand = 4.0
+    static let edgeTintBandRange: ClosedRange<Int> = 2...16
+
+    var resolvedEdgeTint: Float {
+        guard edgeTint.isFinite else { return 0.0 }
+        return min(max(edgeTint, Self.edgeTintRange.lowerBound), Self.edgeTintRange.upperBound)
+    }
+
+    static func edgeTintBand(shortSide: Int) -> Int {
+        let scaled = Int((edgeTintReferenceBand * Double(shortSide) / automaticReferenceShortSide).rounded())
+        return min(max(scaled, edgeTintBandRange.lowerBound), edgeTintBandRange.upperBound)
     }
 
     /// Antialiasing sigma before the inward fade: enough to soften one-pixel steps.

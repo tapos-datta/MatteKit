@@ -4,12 +4,21 @@
 
 - New default edge colors, `ColorEstimation.consistent(protectsSubject:)`: an edge color changes only where
   the photo shows background in it. Masks that are too thin or unsure no longer turn edges dark red or fill
-  dark subject parts with nearby colors. On PPM-100 with Vision masks, visibly changed subject pixels drop
-  from 5.5 % to 1.6 % (person) and from 12.5 % to 1.6 % (foreground subject).
+  dark subject parts with nearby colors.
+- Edge tint, `MatteConfiguration.edgeTint` (default 0.5; 1 for Vision masks): the edge takes the hue of the
+  subject next to it and keeps its brightness, where the photo shows a mix with the background. CLI
+  `--edge-tint`, MatteDemo slider. On PPM-100 with Vision masks, the `matte` command changes visibly fewer
+  subject edge pixels than 0.3 (person 4.9 % against 5.5 %, foreground subject 2.6 % against 12.5 %, medians)
+  and leaves less halo with the person mask (0.163 against 0.207).
+- The output alpha keeps the input mask. `edge.inwardFeather` now affects colors only, and the Vision
+  foreground-subject mask no longer uses it. Only the guided filter, `edge.shift`, `edge.feather` and video
+  smoothing change the alpha.
+- A hard 0/1 mask gets a 0.8 px antialias at its steps; graded masks stay exactly as given.
 - `MatteConfiguration.colorEstimation`; `.blurFusion` keeps the 0.3 method. `largeBlurSize`,
   `smallBlurSize`, `largePassScale` and `colorMaskExponent` apply to `.blurFusion` only.
 - CLI: `--colors consistent|consistent-photo|blur-fusion`.
-- MatteDemo: color method picker; the benchmark times both consistent methods and Blur-Fusion.
+- MatteDemo: color method picker; the benchmark times both consistent methods and Blur-Fusion. Its memory
+  check allows 90 bytes per pixel for the first run and 35 for later runs (was 85 and 25).
 - The texture pool keeps, per size, only as many textures as the last refinement used.
 
 ## 0.3.0 — 2026-12-10
