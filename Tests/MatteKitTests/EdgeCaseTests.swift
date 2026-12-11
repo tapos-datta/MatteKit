@@ -161,6 +161,7 @@ struct EdgeCaseTests {
         let mask = SceneFactory.makeMask(scene.alpha, width: 96, height: 64)
         let processor = try MatteProcessor()
         var halfScale = MatteConfiguration.photo
+        halfScale.colorEstimation = .blurFusion
         halfScale.largePassScale = 0.5
 
         _ = try await processor.refine(image: image, mask: mask)

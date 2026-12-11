@@ -27,6 +27,17 @@ public enum MaskRefinement: Sendable, Equatable {
     case guidedFilter(radius: Int? = nil, epsilon: Float = 0.0001)
 }
 
+/// Which channel of the mask image holds the matte.
+public enum MaskChannel: Sendable, Equatable {
+    /// Alpha when any mask pixel is not opaque, such as a cutout PNG or an alpha-only image; otherwise red,
+    /// as in a gray mask file or a Vision mask.
+    case automatic
+    /// The red channel, as a stored value. On a mask with transparency, red is read without the alpha.
+    case red
+    /// The alpha channel.
+    case alpha
+}
+
 /// Width of an inward feather.
 public enum FeatherWidth: Sendable, Equatable {
     /// 0.5 % of the long image side, from 2 to 24 px.
@@ -45,12 +56,13 @@ public struct EdgeAdjustment: Sendable, Equatable {
     /// Gaussian softening of the boundary, as sigma in pixels, from 0 to 32.
     public var feather: Float
 
-    /// Fade toward the inside of the boundary only, applied after `feather`. `nil` turns it off.
+    /// Fade toward the inside of the boundary, for the color stages only. `nil` turns it off.
     ///
     /// The mask is smoothed with a 0.8 px Gaussian, which turns the stair-stepped edges of segmentation
     /// masks into a short antialiased ramp. A Gaussian with sigma = width / 2 then spreads the edge both
     /// ways, and the minimum with the smoothed mask keeps only its inner half, so the subject never grows.
-    /// It hides rough segmentation edges and their background halo, at the cost of fading true soft hair.
+    /// The color estimation and the edge tint treat the faded band as unsure; the output alpha keeps the mask
+    /// as it is after `shift` and `feather`.
     public var inwardFeather: FeatherWidth?
 
     public init(shift: Float = 0.0, feather: Float = 0.0, inwardFeather: FeatherWidth? = nil) {
@@ -63,15 +75,56 @@ public struct EdgeAdjustment: Sendable, Equatable {
     public static let none = EdgeAdjustment()
 }
 
+/// How the foreground color of edge pixels is estimated.
+public enum ColorEstimation: Sendable, Equatable {
+    /// Changes an edge color only where the photo shows background mixed into it.
+    ///
+    /// The nearest surely-opaque and surely-clear pixels give a local subject color S and background color B.
+    /// The position of each edge pixel between B and S tells how much subject it holds, independent of the
+    /// mask, so a mask that is too thin or unsure does not make the color estimate remove background that is
+    /// not there. A pixel that is not a mix of S and B keeps its color: it is subject that S does not
+    /// represent, such as a dark shirt next to bright skin.
+    ///
+    /// - Parameter protectsSubject: Where the mask is soft, a pixel never counts as more background than the
+    ///   mask says. This keeps real subject colors where the photo is ambiguous, and removes a little less halo.
+    case consistent(protectsSubject: Bool = true)
+
+    /// Two-pass Blur-Fusion (Forte and Pitié, ICIP 2021) driven by the mask alpha, as in MatteKit 0.3.
+    ///
+    /// It uses `largeBlurSize`, `smallBlurSize`, `largePassScale` and `colorMaskExponent`. Where the mask
+    /// alpha is below the true coverage it removes background that is not there, which can turn edges dark
+    /// or fill them with nearby subject colors.
+    case blurFusion
+}
+
 /// Settings for one refinement. Photo and video use the same pipeline and differ only in these values.
 public struct MatteConfiguration: Sendable, Equatable {
+    /// Foreground color estimation. The default is `.consistent()`.
+    public var colorEstimation: ColorEstimation
+
+    /// The mask channel to read. The default, `.automatic`, reads alpha when the mask has transparency.
+    public var maskChannel: MaskChannel
+
+    /// How strongly the edge band takes the hue of the nearby subject, from 0 (off) to 1. The default is 0.5.
+    ///
+    /// Runs after `colorEstimation`. The core is the surely-opaque part of the mask, eroded by a band of about
+    /// 4 px at a short side of 1080 px. Pixels from the core boundary outward take the hue of the nearest core
+    /// color and keep their brightness, limited to the brightness range of the core pixels nearby. This removes
+    /// background hue that the color estimation keeps: blends that a too-wide mask calls opaque, and pixels
+    /// whose mix it cannot measure. A real edge color that differs from the subject next to it, such as a
+    /// white collar or a light strand in dark hair, takes some of that subject's hue. The alpha is not changed,
+    /// so background that a too-wide mask shows as opaque stays visible.
+    public var edgeTint: Float
+
     /// Kernel of the large pass, which estimates the smooth background color around each edge.
+    /// Used by `.blurFusion` only.
     public var largeBlurSize: BlurSize
 
     /// Kernel of the small pass, which sharpens the foreground color estimate. Odd, at least 3.
+    /// Used by `.blurFusion` only.
     public var smallBlurSize: Int
 
-    /// Resolution scale of the large pass, from 0.25 to 1.0.
+    /// Resolution scale of the large pass, from 0.25 to 1.0. Used by `.blurFusion` only.
     ///
     /// The large pass estimates low-frequency colors, so a value below 1.0 saves time with a small quality loss.
     public var largePassScale: Float
@@ -83,6 +136,7 @@ public struct MatteConfiguration: Sendable, Equatable {
     public var edge: EdgeAdjustment
 
     /// Exponent applied to the mask for color estimation only, from 1.0 to 4.0. The output alpha stays the mask.
+    /// Used by `.blurFusion` only.
     ///
     /// Above 1.0, semi-transparent pixels take more of their color from the nearby subject and less from the
     /// observed pixel, which removes more background halo from masks whose soft band is too wide. 2.0 matches
@@ -104,6 +158,9 @@ public struct MatteConfiguration: Sendable, Equatable {
     public var temporalSmoothing: Float
 
     public init(
+        colorEstimation: ColorEstimation = .consistent(),
+        edgeTint: Float = 0.5,
+        maskChannel: MaskChannel = .automatic,
         largeBlurSize: BlurSize = .automatic,
         smallBlurSize: Int = 7,
         largePassScale: Float = 1.0,
@@ -114,6 +171,9 @@ public struct MatteConfiguration: Sendable, Equatable {
         alphaFormat: AlphaFormat = .straight,
         temporalSmoothing: Float = 0.0
     ) {
+        self.colorEstimation = colorEstimation
+        self.edgeTint = edgeTint
+        self.maskChannel = maskChannel
         self.largeBlurSize = largeBlurSize
         self.smallBlurSize = smallBlurSize
         self.largePassScale = largePassScale
@@ -187,6 +247,22 @@ extension MatteConfiguration {
     var resolvedColorMaskExponent: Float {
         guard colorMaskExponent.isFinite else { return 1.0 }
         return min(max(colorMaskExponent, Self.colorMaskExponentRange.lowerBound), Self.colorMaskExponentRange.upperBound)
+    }
+
+    static let edgeTintRange: ClosedRange<Float> = 0.0...1.0
+    /// Band of the edge tint: 4 px at a short side of 1080 px, where the measurements were made. Blends widen
+    /// with the image size.
+    static let edgeTintReferenceBand = 4.0
+    static let edgeTintBandRange: ClosedRange<Int> = 2...16
+
+    var resolvedEdgeTint: Float {
+        guard edgeTint.isFinite else { return 0.0 }
+        return min(max(edgeTint, Self.edgeTintRange.lowerBound), Self.edgeTintRange.upperBound)
+    }
+
+    static func edgeTintBand(shortSide: Int) -> Int {
+        let scaled = Int((edgeTintReferenceBand * Double(shortSide) / automaticReferenceShortSide).rounded())
+        return min(max(scaled, edgeTintBandRange.lowerBound), edgeTintBandRange.upperBound)
     }
 
     /// Antialiasing sigma before the inward fade: enough to soften one-pixel steps.

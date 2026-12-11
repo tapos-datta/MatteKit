@@ -21,6 +21,38 @@ struct DemoSettings: Equatable {
         }
     }
 
+    /// The foreground color methods of `ColorEstimation`, as one picker.
+    enum ColorMethod: String, CaseIterable, Identifiable {
+        case consistent
+        case consistentPhoto
+        case blurFusion
+
+        var id: Self { self }
+
+        var title: String {
+            switch self {
+            case .consistent: "Consistent"
+            case .consistentPhoto: "Photo only"
+            case .blurFusion: "Blur-Fusion"
+            }
+        }
+
+        var estimation: ColorEstimation {
+            switch self {
+            case .consistent: .consistent(protectsSubject: true)
+            case .consistentPhoto: .consistent(protectsSubject: false)
+            case .blurFusion: .blurFusion
+            }
+        }
+
+        init(_ estimation: ColorEstimation) {
+            switch estimation {
+            case .consistent(let protectsSubject): self = protectsSubject ? .consistent : .consistentPhoto
+            case .blurFusion: self = .blurFusion
+            }
+        }
+    }
+
     enum LargePassScale: Float, CaseIterable, Identifiable {
         case full = 1.0
         case half = 0.5
@@ -43,6 +75,7 @@ struct DemoSettings: Equatable {
     }
 
     static let colorExponentRange: ClosedRange<Float> = 1.0...4.0
+    static let edgeTintRange: ClosedRange<Float> = 0.0...1.0
     static let inwardFeatherRange: ClosedRange<Float> = 1.0...32.0
     static let guidedRadiusRange: ClosedRange<Float> = 2.0...64.0
     static let edgeShiftRange: ClosedRange<Float> = -16.0...16.0
@@ -52,6 +85,9 @@ struct DemoSettings: Equatable {
     static let defaultGuidedRadius: Float = 16.0
     static let defaultGuidedEpsilon: Float = 0.0001
 
+    var colorMethod: ColorMethod
+    var edgeTint: Float
+    /// Used by Blur-Fusion only.
     var colorExponent: Float
     var inwardFeatherMode: InwardFeatherMode
     var inwardFeatherPixels: Float
@@ -60,6 +96,7 @@ struct DemoSettings: Equatable {
     var guidedRadius: Float
     var edgeShift: Float
     var feather: Float
+    /// Used by Blur-Fusion only.
     var largePassScale: LargePassScale
     /// Only the live camera uses it; a photo has no previous frame.
     var temporalSmoothing: Float
@@ -69,6 +106,8 @@ struct DemoSettings: Equatable {
 
     init(configuration: MatteConfiguration = .photo) {
         base = configuration
+        colorMethod = ColorMethod(configuration.colorEstimation)
+        edgeTint = configuration.edgeTint
         colorExponent = configuration.colorMaskExponent
 
         switch configuration.edge.inwardFeather {
@@ -106,6 +145,8 @@ struct DemoSettings: Equatable {
 
     var configuration: MatteConfiguration {
         var configuration = base
+        configuration.colorEstimation = colorMethod.estimation
+        configuration.edgeTint = edgeTint
         configuration.colorMaskExponent = colorExponent
         configuration.edge.shift = edgeShift
         configuration.edge.feather = feather

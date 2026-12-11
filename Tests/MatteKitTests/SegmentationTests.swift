@@ -107,6 +107,7 @@ struct SegmentationTests {
         func pixels(_ result: MatteResult) -> [SIMD4<Float>] { Readback.linearPremultipliedPixels(result.image) }
 
         var squared = MatteConfiguration.photo
+        squared.colorEstimation = .blurFusion
         squared.colorMaskExponent = 2.0
         squared.edge.inwardFeather = .pixels(4)
         let provider = SoftMaskProvider(recommended: squared)
@@ -127,10 +128,12 @@ struct SegmentationTests {
     @Test func visionRecommendedConfiguration() {
         let foreground = VisionMaskProvider(target: .foregroundSubjects).recommendedConfiguration
         #expect(foreground.colorMaskExponent == 2.0)
-        #expect(foreground.edge.inwardFeather == .automatic)
+        #expect(foreground.edge.inwardFeather == nil)
+        #expect(foreground.edgeTint == 1.0)
         let person = VisionMaskProvider(target: .person(quality: .accurate)).recommendedConfiguration
         #expect(person.colorMaskExponent == 2.0)
         #expect(person.edge.inwardFeather == nil)
+        #expect(person.edgeTint == 1.0)
     }
 
     private func expectAlpha(_ expected: Int, mask: CIImage) async throws {

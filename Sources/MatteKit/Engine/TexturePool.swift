@@ -36,26 +36,52 @@ final class TexturePool {
         descriptor.usage = [.shaderRead, .shaderWrite, .renderTarget]
         descriptor.storageMode = .private
         guard let texture = device.makeTexture(descriptor: descriptor) else {
-            throw MatteError.commandBufferFailed("Texture allocation failed (\(width)x\(height)).")
+            // Metal returns nil when the memory runs out; the size alone is within the limits checked earlier.
+            let bytes = device.heapTextureSizeAndAlign(descriptor: descriptor).size
+            throw MatteError.insufficientMemory(required: bytes, available: nil)
         }
         allocationCount += 1
         return texture
     }
 
-    /// Returns the textures of one refinement and releases pooled textures of every other size and format.
+    /// Returns the textures of one refinement and keeps only what that refinement used: for each size and
+    /// format, as many textures as it returned, and none of the other sizes and formats.
     ///
     /// A pool that kept every size would hold the textures of each image size and large-pass scale ever used,
-    /// which for a 24 MP photo adds hundreds of megabytes per extra size. Refinements of one size, such as
-    /// video frames, still allocate nothing new. Concurrent refinements of different sizes only lose reuse:
-    /// textures that are checked out are never touched here.
+    /// which for a 24 MP photo adds hundreds of megabytes per extra size. The count matters too: after a
+    /// refinement that needs five full-size textures, one that needs a single texture of that size would
+    /// otherwise keep all five. Refinements with the same settings, such as video frames, still allocate
+    /// nothing new. Concurrent refinements only lose reuse: textures that are checked out are never touched here.
     func checkIn(_ textures: [any MTLTexture]) {
-        var returnedKeys = Set<Key>()
+        var returnedCounts: [Key: Int] = [:]
         for texture in textures {
             let key = Key(width: texture.width, height: texture.height, pixelFormat: texture.pixelFormat.rawValue)
             availableTextures[key, default: []].append(texture)
-            returnedKeys.insert(key)
+            returnedCounts[key, default: 0] += 1
         }
-        availableTextures = availableTextures.filter { returnedKeys.contains($0.key) }
+        var kept: [Key: [any MTLTexture]] = [:]
+        for (key, count) in returnedCounts {
+            kept[key] = Array(availableTextures[key, default: []].suffix(count))
+        }
+        availableTextures = kept
+    }
+
+    /// Bytes of pooled textures that a refinement of a `width` × `height` image reuses: the full size, the
+    /// pull-push levels and the one-column reductions. Textures of other sizes stay allocated until that
+    /// refinement returns its textures, so they do not count.
+    func reusableBytes(width: Int, height: Int) -> Int {
+        var sizes: Set<[Int]> = [[width, height], [1, height], [1, 1]]
+        for level in PullPushFill.levelSizes(width: width, height: height) {
+            sizes.insert([level.width, level.height])
+        }
+        return availableTextures.values.joined()
+            .filter { sizes.contains([$0.width, $0.height]) }
+            .reduce(0) { $0 + $1.allocatedSize }
+    }
+
+    /// True when the pool holds a texture of this size and format. Tests use it.
+    func contains(width: Int, height: Int, pixelFormat: MTLPixelFormat) -> Bool {
+        availableTextures[Key(width: width, height: height, pixelFormat: pixelFormat.rawValue)]?.isEmpty == false
     }
 
     func purge() {

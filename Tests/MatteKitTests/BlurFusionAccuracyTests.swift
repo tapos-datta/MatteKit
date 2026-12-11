@@ -10,7 +10,10 @@ struct BlurFusionAccuracyTests {
         let scene = SceneFactory.subjectWithStrands(width: width, height: height, background: .smoothTexture)
         let composite = scene.composite
         let processor = try MatteProcessor()
+        // The reference covers the color estimation alone.
         let configuration = MatteConfiguration(
+            colorEstimation: .blurFusion,
+            edgeTint: 0.0,
             largeBlurSize: .pixels(largeKernel),
             smallBlurSize: 7,
             largePassScale: 1.0,
@@ -89,6 +92,7 @@ struct BlurFusionAccuracyTests {
         let scene = SceneFactory.subjectWithStrands(width: width, height: height, background: .smoothTexture)
         let processor = try MatteProcessor()
         var configuration = MatteConfiguration.photo
+        configuration.colorEstimation = .blurFusion
         configuration.colorMaskExponent = 2.0
         let result = try await processor.refine(
             image: SceneFactory.makeImage(scene.composite, width: width, height: height),
@@ -111,6 +115,7 @@ struct BlurFusionAccuracyTests {
         let processor = try MatteProcessor()
         func pixels(_ exponent: Float) async throws -> [SIMD4<Float>] {
             var configuration = MatteConfiguration.photo
+            configuration.colorEstimation = .blurFusion
             configuration.colorMaskExponent = exponent
             let result = try await processor.refine(
                 image: SceneFactory.makeImage(scene.composite, width: width, height: height),
@@ -141,6 +146,7 @@ struct BlurFusionAccuracyTests {
         let processor = try MatteProcessor()
         func haloError(_ exponent: Float) async throws -> Float {
             var configuration = MatteConfiguration.photo
+            configuration.colorEstimation = .blurFusion
             configuration.colorMaskExponent = exponent
             let result = try await processor.refine(
                 image: SceneFactory.makeImage(scene.composite, width: width, height: height),

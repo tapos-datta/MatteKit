@@ -56,6 +56,7 @@ struct SamplePhotoTests {
         let mask = try await VisionMaskProvider(target: .person(quality: .accurate)).mask(for: scaled)
 
         var configuration = MatteConfiguration.photo
+        configuration.colorEstimation = .blurFusion
         configuration.outputsForeground = true
         let linear = try await processor.refine(image: scaled, mask: mask, configuration: configuration)
         configuration.colorMaskExponent = 2.0
@@ -71,7 +72,7 @@ struct SamplePhotoTests {
         #expect(squaredScore < linearScore)
     }
 
-    /// The Vision foreground-subject defaults (inward feather + exponent 2) leave less visible background
+    /// The Vision foreground-subject defaults (full edge tint) leave less visible background
     /// color at the edge than `.photo` with the same mask.
     @Test(arguments: TestEnvironment.samplePhotoPaths)
     func visionForegroundDefaultsReduceVisibleHalo(path: String) async throws {

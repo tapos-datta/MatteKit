@@ -26,20 +26,32 @@ struct DemoSettingsTests {
         #expect(settings.configuration.temporalSmoothing == 0.3)
     }
 
-    @Test func visionForegroundUsesExponentTwoAndAutomaticInwardFeather() {
-        let settings = DemoSettings(configuration: MaskSource.visionForeground.recommendedConfiguration)
+    @Test(arguments: [MaskSource.visionForeground, .visionPerson])
+    func visionUsesFullEdgeTintWithoutInwardFeather(source: MaskSource) {
+        let settings = DemoSettings(configuration: source.recommendedConfiguration)
         #expect(settings.colorExponent == 2.0)
-        #expect(settings.inwardFeatherMode == .automatic)
-    }
-
-    @Test func visionPersonHasNoInwardFeather() {
-        let settings = DemoSettings(configuration: MaskSource.visionPerson.recommendedConfiguration)
-        #expect(settings.colorExponent == 2.0)
+        #expect(settings.edgeTint == 1.0)
         #expect(settings.inwardFeatherMode == .off)
     }
 
     @Test func ownMaskUsesPhotoDefaults() {
         #expect(MaskSource.ownMask.recommendedConfiguration == .photo)
+    }
+
+    @Test(arguments: DemoSettings.ColorMethod.allCases)
+    func colorMethodMaps(method: DemoSettings.ColorMethod) {
+        var settings = DemoSettings()
+        settings.colorMethod = method
+        #expect(settings.configuration.colorEstimation == method.estimation)
+        #expect(DemoSettings(configuration: settings.configuration).colorMethod == method)
+    }
+
+    @Test func edgeTintMaps() {
+        #expect(DemoSettings().edgeTint == 0.5)
+        var settings = DemoSettings()
+        settings.edgeTint = 0.25
+        #expect(settings.configuration.edgeTint == 0.25)
+        #expect(DemoSettings(configuration: settings.configuration).edgeTint == 0.25)
     }
 
     @Test func colorExponentMaps() {

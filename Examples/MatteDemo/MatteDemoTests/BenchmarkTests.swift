@@ -27,7 +27,7 @@ struct BenchmarkTests {
 
     @Test func casesCoverEveryExponentAndScale() {
         let cases = Benchmark.cases(from: .photo)
-        #expect(cases.count == Benchmark.colorExponents.count * Benchmark.largePassScales.count)
+        #expect(cases.count == Benchmark.consistentMethods.count + Benchmark.colorExponents.count * Benchmark.largePassScales.count)
         #expect(Set(cases.map(\.id)).count == cases.count)
         #expect(cases.contains { $0.configuration.colorMaskExponent == 2.0 && $0.configuration.largePassScale == 0.25 })
     }
