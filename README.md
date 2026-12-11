@@ -89,25 +89,50 @@ leave no ghost. Call `reset()` after a cut or a camera switch.
 
 | Property | Default | Meaning |
 |---|---|---|
-| `largeBlurSize` | `.automatic` | Kernel of the large pass: 12 % of the short image side (131 px at 1080 px) |
-| `smallBlurSize` | `7` | Kernel of the small pass |
-| `largePassScale` | `1.0` | Resolution of the large pass (0.25–1.0); lower is faster |
+| `colorEstimation` | `.consistent()` | Edge color method; see [Method](#method). `.consistent(protectsSubject: false)` removes more halo; `.blurFusion` is the 0.3 method |
+| `largeBlurSize` | `.automatic` | Blur-Fusion only: kernel of the large pass, 12 % of the short image side (131 px at 1080 px) |
+| `smallBlurSize` | `7` | Blur-Fusion only: kernel of the small pass |
+| `largePassScale` | `1.0` | Blur-Fusion only: resolution of the large pass (0.25–1.0); lower is faster |
 | `maskRefinement` | `nil` | `.guidedFilter(radius:epsilon:)`: radius 3 % of the short side, epsilon 0.0001 |
 | `edge` | `.none` | `EdgeAdjustment(shift:feather:inwardFeather:)` in pixels; leave it off for precise soft masks |
-| `colorMaskExponent` | `1.0` | Mask exponent for color estimation only, 1 to 4. The output alpha stays the mask. |
+| `colorMaskExponent` | `1.0` | Blur-Fusion only: mask exponent for color estimation, 1 to 4. The output alpha stays the mask. |
 | `outputsForeground` | `false` | Fill `result.foreground` with the decontaminated colors |
 | `alphaFormat` | `.straight` | Alpha of `cgImage()` and of video frames; PNG output is always straight |
 | `temporalSmoothing` | `0.0` | Share of the previous frame's mask that a video frame keeps, 0 to 0.95 (`.video`: 0.6) |
 
 ## Method
 
-MatteKit implements two-pass Blur-Fusion foreground estimation in linear light:
+All math runs on `rgba16Float` textures in linear Display P3, so sRGB and P3 sources keep their gamut.
+The output alpha is always the (prepared) mask; only the colors change.
+
+### Consistent colors (default)
+
+An edge pixel is a mix `I = a·F + (1 − a)·B` of a subject color and a background color. A mask only says
+where the subject is, and segmentation masks are often too thin, too wide or unsure at the edge. A method
+that takes `a` from the mask removes background that is not there wherever the mask is too low: edges turn
+dark or take the color of nearby subject parts. So MatteKit asks the photo:
+
+1. Sure subject and sure background: pixels whose 5 × 5 window is at least 0.98, or at most 0.02, opaque.
+   The sure subject keeps its photo color.
+2. A pull-push fill (S. Gortler, R. Grzeszczuk, R. Szeliski and M. Cohen, *The Lumigraph*, SIGGRAPH 1996)
+   spreads both outward, so every pixel gets the nearest real subject color `S` and background color `B`.
+3. The position of `I` on the line from `B` to `S` gives the subject share `a` that the photo shows. With
+   `protectsSubject` (the default), `a` is never below the mask where the mask is soft.
+4. A pixel far from that line is no mix of `S` and `B`, for example a dark shirt next to bright skin and a
+   bright wall: it keeps its photo color. This trust is smoothed over 5 × 5 pixels.
+5. `F = S + a·(I − a·S − (1 − a)·B)`, the Blur-Fusion correction with the photo's `a`. The step from `I` to
+   `F` is scaled back as a whole to stay inside the color range, so the hue never shifts by clipping.
+
+### Blur-Fusion (`.blurFusion`)
+
+The method of MatteKit 0.3, two-pass Blur-Fusion driven by the mask alpha:
 
 > M. Forte and F. Pitié, *Approximate Fast Foreground Colour Estimation*, IEEE ICIP 2021.
 
 Each pass estimates local mean foreground and background colors with box blurs that are weighted by
-alpha, then corrects the foreground with the compositing residual. All math runs on `rgba16Float`
-textures in linear Display P3, so sRGB and P3 sources keep their gamut.
+alpha, then corrects the foreground with the compositing residual.
+
+### Mask preparation
 
 The optional mask refinement is a color guided filter:
 
@@ -121,7 +146,7 @@ changes the mask only near its edges. Use it for coarse masks, such as the Visio
 mask. On a detailed mask, such as the accurate Vision person mask, it can lower alpha where the
 subject and background have similar colors near the edge.
 
-`colorMaskExponent` takes colors from `mask^exponent` but keeps the mask as alpha. Above 1, soft
+With `.blurFusion`, `colorMaskExponent` takes colors from `mask^exponent` but keeps the mask as alpha. Above 1, soft
 pixels take more color from the nearby subject. Use 2 when a mask is too opaque at the edge, which is
 common for segmentation masks on hair against a bright sky. On a blurred low-resolution mask, which is
 also too transparent in places, it can make colors slightly worse.
@@ -133,16 +158,17 @@ blobby edges of segmentation masks and their halo, but it also fades true soft h
 
 `cutout` uses the provider's `recommendedConfiguration` when no configuration is given:
 
-| Mask source | `colorMaskExponent` | `inwardFeather` |
+| Mask source | `inwardFeather` | `colorMaskExponent` (Blur-Fusion only) |
 |---|---|---|
-| `VisionMaskProvider(target: .foregroundSubjects)` | 2 | `.automatic` |
-| `VisionMaskProvider(target: .person(quality:))` | 2 | off |
-| Your own provider, or `refine` with your own mask | 1 | off |
+| `VisionMaskProvider(target: .foregroundSubjects)` | `.automatic` | 2 |
+| `VisionMaskProvider(target: .person(quality:))` | off | 2 |
+| Your own provider, or `refine` with your own mask | off | 1 |
 
-Measured on PPM-100 (100 portraits with true alpha): exponent 2 reduces the halo of Vision masks on
-99 of 100 images, but darkens the edge of precise mattes on half of them. The inward feather reduces
-the visible halo on all 100 images and blurs the strands of the detailed person mask, which is why
-only the foreground-subject mask uses it.
+With consistent colors on PPM-100 (100 portraits with true alpha), the inward feather on the Vision
+foreground-subject mask lowers the visible halo on 84 of 100 images and raises the edge alpha error on only 2
+(median 0.234 → 0.197), because that mask is too wide at the edge. It blurs the strands of the detailed person mask, which is why only the
+foreground-subject mask uses it. With Blur-Fusion, exponent 2 reduces the halo of Vision masks on 99 of 100
+images, but darkens the edge of precise mattes on half of them.
 
 Tests on your own photos (the photos stay outside the repository):
 
@@ -152,14 +178,47 @@ MATTEKIT_SAMPLE_PHOTOS=~/Pictures/a.jpg:~/Pictures/b.png swift test --filter Sam
 
 ## Measured results
 
+### Consistent colors against Blur-Fusion
+
+True foreground colors: the 10 images GT01, 04, 07, 10, 13, 16, 19, 22, 25 and 26 of the alphamatting.com
+training set (C. Rhemann et al., *A Perceptually Motivated Online Benchmark for Image Matting*, CVPR 2009;
+not included in this repository), with their true foreground composited over 4 new backgrounds (40
+images, short side 800 px). Each method gets the same mask. Values: mean color error against the true
+foreground where the mask shows the edge, and in brackets the share of those pixels with a clearly visible
+wrong color (alpha × largest channel error above 0.1):
+
+| Mask | Plain cutout | Blur-Fusion, exp 1 | Blur-Fusion, exp 2 | Consistent | Consistent, photo only |
+|---|---|---|---|---|---|
+| True alpha | 0.112 (51 %) | 0.041 (12 %) | 0.049 (16 %) | **0.031 (4.9 %)** | 0.036 (7.0 %) |
+| Too opaque (dilated 3 px) | 0.156 (74 %) | 0.148 (71 %) | 0.141 (68 %) | 0.119 (65 %) | **0.095 (58 %)** |
+| Too thin (eroded 3 px) | 0.028 (8.7 %) | 0.055 (17 %) | 0.066 (24 %) | **0.018 (2.5 %)** | 0.020 (3.2 %) |
+| Blurred 1/8-resolution | 0.066 (33 %) | 0.066 (35 %) | 0.073 (41 %) | 0.033 (11 %) | **0.028 (7.4 %)** |
+| Hard (threshold 0.5) | 0.096 (64 %) | 0.096 (64 %) | 0.096 (64 %) | **0.056 (43 %)** | **0.056 (43 %)** |
+
+Real masks: PPM-100 portraits (see below) with Vision masks. Where the true alpha is 1 the true foreground
+is the photo color, so a change there is damage. Values: share of those edge pixels whose color changes
+visibly (median, 90th percentile), and the halo score (median; 0 = subject color, 1 = background color),
+with the number of images darker than −0.1:
+
+| Mask | Plain cutout | Blur-Fusion (0.3 defaults) | Consistent | Consistent, photo only |
+|---|---|---|---|---|
+| Vision person, damage | 0 % | 5.5 %, 17 % | **1.6 %, 6.2 %** | 4.5 %, 12 % |
+| Vision person, halo | 0.33 | 0.09 (5 dark) | 0.16 (1 dark) | 0.12 (1 dark) |
+| Vision foreground, damage | 0 % | 12.5 %, 26 % | **1.6 %, 4.0 %** | 4.1 %, 7.9 % |
+| Vision foreground, halo | 0.33 | 0.00 (25 dark) | 0.18 (0 dark) | 0.14 (0 dark) |
+
+Blur-Fusion's low halo comes partly from overshoot: it removes background that is not there, which is
+the damage in the rows above. These numbers come from a reference implementation of both methods; the
+MatteKit GPU output matches it within 0.006 (alpha-weighted mean) on sample photos.
+
 From `swift test`, on synthetic scenes with known foreground, background and alpha (256 × 256, soft
 disk with hair-like strands). The error is the alpha-weighted mean absolute error of the foreground color
 where 0.05 < α < 0.95:
 
-| Background | Raw image | MatteKit |
-|---|---|---|
-| Green screen | 0.182 | 0.052 |
-| Smooth texture | 0.110 | 0.038 |
+| Background | Raw image | Blur-Fusion | Consistent |
+|---|---|---|---|
+| Green screen | 0.182 | 0.052 | 0.029 |
+| Smooth texture | 0.110 | 0.038 | 0.029 |
 
 Guided filter on a mask with 1/8 resolution (mean absolute alpha error where 0.05 < α < 0.95):
 
@@ -182,7 +241,11 @@ Color mask exponent on synthetic scenes (same error measure, 256 × 256):
 
 The inward feather matches its CPU reference within 0.01.
 
-### Real portraits (PPM-100)
+### Blur-Fusion details
+
+The following measurements describe `.blurFusion` and its options.
+
+#### Real portraits (PPM-100)
 
 [PPM-100](https://github.com/ZHKKKe/PPM) has 100 portraits with hand-made alpha mattes (CC BY-NC-SA 4.0;
 not included in this repository). Every method ran on copies with a short side of 1080 px. The dataset
@@ -216,10 +279,13 @@ background-ward score times the shown alpha):
 The inward feather lowers the visible halo on all 100 images but removes true soft coverage, so the
 edge alpha error rises on most of them.
 
-### Speed
+#### Speed
 
-Apple M2 Pro, release build, warm, median of 20 runs, input already decoded. `refine` plus export to
-`CGImage`:
+Consistent colors take about as long as Blur-Fusion: the `matte` command at 3024 × 4032 (decode, refine,
+PNG) took 432 ms against 450 ms, and at 1920 × 1080 140 ms against 136 ms (Apple M2 Pro, median).
+
+Blur-Fusion, Apple M2 Pro, release build, warm, median of 20 runs, input already decoded. `refine` plus
+export to `CGImage`:
 
 | Image | Exponent 1 | Exponent 2 |
 |---|---|---|
@@ -274,7 +340,7 @@ The app bundles no sample photos.
 
 ## Status
 
-Version 0.3.0: demo app for photos, `VideoMatteSession` with temporal smoothing, and a live
+Version 0.4.0 (in progress): consistent edge colors as the default. Version 0.3.0: demo app for photos, `VideoMatteSession` with temporal smoothing, and a live
 camera view. Version 0.2: photo refinement with your mask or a Vision mask, guided-filter mask refinement,
 edge controls, color mask exponent, inward feather, and settings per mask source.
 

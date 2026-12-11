@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.0 — Unreleased
+
+- New default edge colors, `ColorEstimation.consistent(protectsSubject:)`: an edge color changes only where
+  the photo shows background in it. Masks that are too thin or unsure no longer turn edges dark red or fill
+  dark subject parts with nearby colors. On PPM-100 with Vision masks, visibly changed subject pixels drop
+  from 5.5 % to 1.6 % (person) and from 12.5 % to 1.6 % (foreground subject).
+- `MatteConfiguration.colorEstimation`; `.blurFusion` keeps the 0.3 method. `largeBlurSize`,
+  `smallBlurSize`, `largePassScale` and `colorMaskExponent` apply to `.blurFusion` only.
+- CLI: `--colors consistent|consistent-photo|blur-fusion`.
+- MatteDemo: color method picker; the benchmark times both consistent methods and Blur-Fusion.
+- The texture pool keeps, per size, only as many textures as the last refinement used.
+
 ## 0.3.0 — 2026-12-10
 
 - `Examples/MatteDemo`: iOS demo app for photos, with Vision or own masks, a split comparison with zoom,

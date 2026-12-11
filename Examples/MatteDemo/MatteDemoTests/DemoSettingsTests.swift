@@ -42,6 +42,14 @@ struct DemoSettingsTests {
         #expect(MaskSource.ownMask.recommendedConfiguration == .photo)
     }
 
+    @Test(arguments: DemoSettings.ColorMethod.allCases)
+    func colorMethodMaps(method: DemoSettings.ColorMethod) {
+        var settings = DemoSettings()
+        settings.colorMethod = method
+        #expect(settings.configuration.colorEstimation == method.estimation)
+        #expect(DemoSettings(configuration: settings.configuration).colorMethod == method)
+    }
+
     @Test func colorExponentMaps() {
         var settings = DemoSettings()
         settings.colorExponent = 3.0

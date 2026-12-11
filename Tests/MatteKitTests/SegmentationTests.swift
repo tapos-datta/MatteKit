@@ -107,6 +107,7 @@ struct SegmentationTests {
         func pixels(_ result: MatteResult) -> [SIMD4<Float>] { Readback.linearPremultipliedPixels(result.image) }
 
         var squared = MatteConfiguration.photo
+        squared.colorEstimation = .blurFusion
         squared.colorMaskExponent = 2.0
         squared.edge.inwardFeather = .pixels(4)
         let provider = SoftMaskProvider(recommended: squared)

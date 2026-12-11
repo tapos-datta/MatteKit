@@ -117,17 +117,27 @@ enum Benchmark {
     static let firstRunBytesPerPixel: UInt64 = 85
     static let laterRunBytesPerPixel: UInt64 = 25
 
-    /// Every exponent with every large-pass scale. The other values come from the current settings.
+    /// The consistent methods, which have no exponent or scale.
+    static let consistentMethods: [DemoSettings.ColorMethod] = [.consistent, .consistentPhoto]
+
+    /// Both consistent methods, then Blur-Fusion with every exponent and every large-pass scale. The other
+    /// values come from the current settings.
     static func cases(from base: MatteConfiguration) -> [BenchmarkCase] {
         var cases: [BenchmarkCase] = []
+        for method in consistentMethods {
+            var configuration = base
+            configuration.colorEstimation = method.estimation
+            cases.append(BenchmarkCase(id: cases.count, title: method.title, configuration: configuration))
+        }
         for exponent in colorExponents {
             for scale in largePassScales {
                 var configuration = base
+                configuration.colorEstimation = .blurFusion
                 configuration.colorMaskExponent = exponent
                 configuration.largePassScale = scale.rawValue
                 cases.append(BenchmarkCase(
                     id: cases.count,
-                    title: "exp \(exponent.formatted()) · scale \(scale.title)",
+                    title: "Blur-Fusion exp \(exponent.formatted()) · scale \(scale.title)",
                     configuration: configuration
                 ))
             }

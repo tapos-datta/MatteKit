@@ -1,4 +1,4 @@
-/// Metal source of the Blur-Fusion kernels.
+/// Metal source of the MatteKit kernels.
 ///
 /// The source lives in Swift, not in a `.metal` resource, so the package needs no resource bundle and no
 /// build-tool plugin. A command-line binary that SwiftPM builds looks for its resource bundle next to the
@@ -10,7 +10,7 @@ enum MatteShaderSource {
 #include <metal_stdlib>
 using namespace metal;
 
-// Blur-Fusion foreground estimation kernels. All colors are linear Display P3.
+// All colors are linear Display P3. The first kernels estimate Blur-Fusion foreground colors.
 // Weighted textures pack a weighted color with its weight in alpha, so one 4-channel box blur gives
 // both the blurred color and the blurred weight that normalizes it.
 
@@ -245,6 +245,232 @@ kernel void blendMasks(texture2d<float, access::read> lower [[texture(0)]],
     }
     float value = mix(lower.read(position).r, upper.read(position).r, fraction);
     output.write(float4(value, 0.0f, 0.0f, 1.0f), position);
+}
+
+// MARK: - Consistent colors
+// Edge colors that follow the photo. The nearest surely-opaque and surely-clear pixels give a local subject
+// color S and background color B; a pull-push pyramid spreads them outward. Seeds and fills carry the color
+// premultiplied by a weight of at most 1 in rgb and the weight in alpha. A filled texture holds the color and,
+// in alpha, whether any seed reached it.
+
+// A pixel is a sure seed when every pixel of its 5 × 5 window is at least this opaque or at most this clear.
+constant float kSureSubject = 0.98f;
+constant float kSureBackground = 0.02f;
+// Below this squared distance between S and B a mix cannot be measured, and it would not be visible either.
+constant float kSeparationLow = 0.002f;
+constant float kSeparationHigh = 0.02f;
+// Squared distance of a pixel from the line B → S, relative to the squared length of the line: above the
+// high value the pixel is not a mix of S and B, so it is subject that S does not represent.
+constant float kFitLow = 0.1f;
+constant float kFitHigh = 0.4f;
+
+struct Seeds {
+    float4 subject;
+    float4 background;
+};
+
+static Seeds seedsAt(texture2d<float, access::read> image,
+                     texture2d<float, access::read> minimumMask,
+                     texture2d<float, access::read> maximumMask,
+                     uint2 position) {
+    float3 color = image.read(position).rgb;
+    float subjectWeight = minimumMask.read(position).r >= kSureSubject ? 1.0f : 0.0f;
+    float backgroundWeight = maximumMask.read(position).r <= kSureBackground ? 1.0f : 0.0f;
+    Seeds seeds;
+    seeds.subject = float4(color * subjectWeight, subjectWeight);
+    seeds.background = float4(color * backgroundWeight, backgroundWeight);
+    return seeds;
+}
+
+// Sum of up to four weighted colors, with the weight saturated at 1 and the color rescaled to it.
+static float4 pullSum(float4 sum) {
+    float weight = min(sum.a, 1.0f);
+    return float4(sum.rgb / max(sum.a, kEpsilon) * weight, weight);
+}
+
+// First pull level, read straight from the image, so the full-size seeds need no texture.
+kernel void pullFromImage(texture2d<float, access::read> image [[texture(0)]],
+                          texture2d<float, access::read> minimumMask [[texture(1)]],
+                          texture2d<float, access::read> maximumMask [[texture(2)]],
+                          texture2d<float, access::write> coarseSubject [[texture(3)]],
+                          texture2d<float, access::write> coarseBackground [[texture(4)]],
+                          uint2 position [[thread_position_in_grid]]) {
+    if (position.x >= coarseSubject.get_width() || position.y >= coarseSubject.get_height()) {
+        return;
+    }
+    float4 subject = 0.0f;
+    float4 background = 0.0f;
+    for (uint dy = 0; dy < 2; dy++) {
+        for (uint dx = 0; dx < 2; dx++) {
+            uint2 fine = position * 2 + uint2(dx, dy);
+            if (fine.x < image.get_width() && fine.y < image.get_height()) {
+                Seeds seeds = seedsAt(image, minimumMask, maximumMask, fine);
+                subject += seeds.subject;
+                background += seeds.background;
+            }
+        }
+    }
+    coarseSubject.write(pullSum(subject), position);
+    coarseBackground.write(pullSum(background), position);
+}
+
+kernel void pullDown(texture2d<float, access::read> fineSubject [[texture(0)]],
+                     texture2d<float, access::read> fineBackground [[texture(1)]],
+                     texture2d<float, access::write> coarseSubject [[texture(2)]],
+                     texture2d<float, access::write> coarseBackground [[texture(3)]],
+                     uint2 position [[thread_position_in_grid]]) {
+    if (position.x >= coarseSubject.get_width() || position.y >= coarseSubject.get_height()) {
+        return;
+    }
+    float4 subject = 0.0f;
+    float4 background = 0.0f;
+    for (uint dy = 0; dy < 2; dy++) {
+        for (uint dx = 0; dx < 2; dx++) {
+            uint2 fine = position * 2 + uint2(dx, dy);
+            if (fine.x < fineSubject.get_width() && fine.y < fineSubject.get_height()) {
+                subject += fineSubject.read(fine);
+                background += fineBackground.read(fine);
+            }
+        }
+    }
+    coarseSubject.write(pullSum(subject), position);
+    coarseBackground.write(pullSum(background), position);
+}
+
+// Bilinear sample of a coarser level at the center of a finer pixel, with clamped edges. Interpolated by hand:
+// hardware filtering uses reduced-precision weights.
+static float4 coarseSample(texture2d<float, access::read> coarse, uint2 position, uint2 fineSize) {
+    float2 size = float2(coarse.get_width(), coarse.get_height());
+    float2 sample = clamp((float2(position) + 0.5f) * size / float2(fineSize) - 0.5f, float2(0.0f), size - 1.0f);
+    uint2 low = uint2(floor(sample));
+    uint2 high = min(low + 1, uint2(size) - 1);
+    float2 weight = sample - float2(low);
+    float4 top = mix(coarse.read(low), coarse.read(uint2(high.x, low.y)), weight.x);
+    float4 bottom = mix(coarse.read(uint2(low.x, high.y)), coarse.read(high), weight.x);
+    return mix(top, bottom, weight.y);
+}
+
+// Seed plus the coarser fill wherever the seed weight leaves room.
+static float4 fillWith(float4 seed, float4 coarse) {
+    return float4(seed.rgb + (1.0f - seed.a) * coarse.rgb, seed.a + (1.0f - seed.a) * coarse.a);
+}
+
+// Push step of one level. At the coarsest level (isTop = 1) the weighted color is normalized instead.
+kernel void pushUp(texture2d<float, access::read> seedSubject [[texture(0)]],
+                   texture2d<float, access::read> seedBackground [[texture(1)]],
+                   texture2d<float, access::read> coarseSubject [[texture(2)]],
+                   texture2d<float, access::read> coarseBackground [[texture(3)]],
+                   texture2d<float, access::write> filledSubject [[texture(4)]],
+                   texture2d<float, access::write> filledBackground [[texture(5)]],
+                   constant float &isTop [[buffer(0)]],
+                   uint2 position [[thread_position_in_grid]]) {
+    uint2 size = uint2(filledSubject.get_width(), filledSubject.get_height());
+    if (position.x >= size.x || position.y >= size.y) {
+        return;
+    }
+    float4 subject = seedSubject.read(position);
+    float4 background = seedBackground.read(position);
+    if (isTop > 0.5f) {
+        filledSubject.write(float4(subject.rgb / max(subject.a, kEpsilon), subject.a > 0.0f ? 1.0f : 0.0f), position);
+        filledBackground.write(float4(background.rgb / max(background.a, kEpsilon), background.a > 0.0f ? 1.0f : 0.0f), position);
+        return;
+    }
+    filledSubject.write(fillWith(subject, coarseSample(coarseSubject, position, size)), position);
+    filledBackground.write(fillWith(background, coarseSample(coarseBackground, position, size)), position);
+}
+
+struct ConsistentTerms {
+    float3 subject;
+    float3 background;
+    float photoCoverage;
+    float trust;
+};
+
+// Full-resolution fill (the last push step, done in place of a texture) and the two-color terms of a pixel.
+static ConsistentTerms consistentTerms(texture2d<float, access::read> image,
+                                       texture2d<float, access::read> minimumMask,
+                                       texture2d<float, access::read> maximumMask,
+                                       texture2d<float, access::read> filledSubject,
+                                       texture2d<float, access::read> filledBackground,
+                                       uint2 position) {
+    uint2 size = uint2(image.get_width(), image.get_height());
+    Seeds seeds = seedsAt(image, minimumMask, maximumMask, position);
+    float4 subject = fillWith(seeds.subject, coarseSample(filledSubject, position, size));
+    float4 background = fillWith(seeds.background, coarseSample(filledBackground, position, size));
+    float3 color = image.read(position).rgb;
+    float3 axis = subject.rgb - background.rgb;
+    float axisLength = max(dot(axis, axis), 1e-8f);
+    float coverage = saturate(dot(color - background.rgb, axis) / axisLength);
+    float3 offLine = color - (coverage * subject.rgb + (1.0f - coverage) * background.rgb);
+    float fit = 1.0f - smoothstep(kFitLow, kFitHigh, dot(offLine, offLine) / axisLength);
+    ConsistentTerms terms;
+    terms.subject = subject.rgb;
+    terms.background = background.rgb;
+    terms.photoCoverage = coverage;
+    terms.trust = smoothstep(kSeparationLow, kSeparationHigh, dot(axis, axis)) * fit * subject.a * background.a;
+    return terms;
+}
+
+kernel void consistentTrust(texture2d<float, access::read> image [[texture(0)]],
+                            texture2d<float, access::read> minimumMask [[texture(1)]],
+                            texture2d<float, access::read> maximumMask [[texture(2)]],
+                            texture2d<float, access::read> filledSubject [[texture(3)]],
+                            texture2d<float, access::read> filledBackground [[texture(4)]],
+                            texture2d<float, access::write> trust [[texture(5)]],
+                            uint2 position [[thread_position_in_grid]]) {
+    if (position.x >= image.get_width() || position.y >= image.get_height()) {
+        return;
+    }
+    ConsistentTerms terms = consistentTerms(image, minimumMask, maximumMask, filledSubject, filledBackground, position);
+    trust.write(float4(terms.trust, 0.0f, 0.0f, 1.0f), position);
+}
+
+// Writes the premultiplied cutout. The trust is box-blurred, so one noisy pixel cannot flip between the
+// estimate and the photo color. The step from the photo color is scaled back as a whole, never clipped per
+// channel, so the hue stays. Sure subject keeps its photo color; alpha is the mask.
+kernel void consistentComposite(texture2d<float, access::read> image [[texture(0)]],
+                                texture2d<float, access::read> mask [[texture(1)]],
+                                texture2d<float, access::read> minimumMask [[texture(2)]],
+                                texture2d<float, access::read> maximumMask [[texture(3)]],
+                                texture2d<float, access::read> filledSubject [[texture(4)]],
+                                texture2d<float, access::read> filledBackground [[texture(5)]],
+                                texture2d<float, access::read> blurredTrust [[texture(6)]],
+                                texture2d<float, access::write> output [[texture(7)]],
+                                texture2d<float, access::write> foreground [[texture(8), function_constant(writesForeground)]],
+                                constant float &protectsSubject [[buffer(0)]],
+                                uint2 position [[thread_position_in_grid]]) {
+    if (position.x >= image.get_width() || position.y >= image.get_height()) {
+        return;
+    }
+    float3 color = image.read(position).rgb;
+    float alpha = saturate(mask.read(position).r);
+    float3 result = color;
+    if (minimumMask.read(position).r < kSureSubject) {
+        ConsistentTerms terms = consistentTerms(image, minimumMask, maximumMask, filledSubject, filledBackground, position);
+        float coverage = terms.photoCoverage;
+        if (protectsSubject > 0.5f && alpha < kSureSubject) {
+            coverage = max(coverage, alpha);
+        }
+        float3 estimate = terms.subject
+            + coverage * (color - coverage * terms.subject - (1.0f - coverage) * terms.background);
+        float3 step = estimate - color;
+        // Largest share of the step that keeps every channel inside 0...1 (or inside the input, for
+        // extended-range colors). Written without infinities: Metal compiles with fast math.
+        float scale = 1.0f;
+        for (int channel = 0; channel < 3; channel++) {
+            if (step[channel] > 1e-6f) {
+                scale = min(scale, (max(color[channel], 1.0f) - color[channel]) / step[channel]);
+            } else if (step[channel] < -1e-6f) {
+                scale = min(scale, (min(color[channel], 0.0f) - color[channel]) / step[channel]);
+            }
+        }
+        scale = max(scale, 0.0f);
+        result = mix(color, color + step * scale, saturate(blurredTrust.read(position).r));
+    }
+    output.write(float4(result * alpha, alpha), position);
+    if (writesForeground) {
+        foreground.write(float4(result, 1.0f), position);
+    }
 }
 
 // MARK: - Video
