@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.0 — Unreleased
+## 0.4.0 — 2026-12-11
 
 - New default edge colors, `ColorEstimation.consistent(protectsSubject:)`: an edge color changes only where
   the photo shows background in it. Masks that are too thin or unsure no longer turn edges dark red or fill
@@ -36,7 +36,7 @@
   check allows 90 bytes per pixel for the first run and 35 for later runs (was 85 and 25).
 - The texture pool keeps, per size, only as many textures as the last refinement used.
 
-## 0.3.0 — 2026-12-10
+## 0.3.0 — not released separately
 
 - `Examples/MatteDemo`: iOS demo app for photos, with Vision or own masks, a split comparison with zoom,
   background choices, every setting, a metrics bar (times and peak memory), a benchmark sheet, and PNG
