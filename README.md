@@ -16,6 +16,10 @@ It works with any mask: Vision, a CoreML model, or one painted by hand.
 *Same Vision mask, same alpha. Left of each pair: the cutout from Vision alone. Right: after MatteKit. More in
 [Examples](#examples).*
 
+**Try it in your browser:** the [live demo](https://tapos-datta.github.io/mattekit-web/) runs
+[MatteKit Web](https://github.com/tapos-datta/mattekit-web), a WebGPU port of this package. It needs a browser
+with WebGPU, and your photos stay on your device.
+
 ## Installation
 
 Add the package in Xcode (File > Add Package Dependencies) with the URL
